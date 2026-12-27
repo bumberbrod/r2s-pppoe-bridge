@@ -1,48 +1,50 @@
-# Сборка образа R2S PPPoE Bridge
+# Building the R2S PPPoE Bridge Image
 
-Образ — OpenWrt 25.12.5 (rockchip/armv8, FriendlyARM NanoPi R2S) из исходников:
-нужен патч DTS (перевод OTG-порта в device-режим), которого в готовых образах и
-ImageBuilder'е нет. Решение Александра от 13.10.2026 — source-build.
+**English** | [Русский](ru/build.md) | [简体中文](zh-CN/build.md)
 
-## Что получается
+The image is OpenWrt 25.12.5 (rockchip/armv8, FriendlyARM NanoPi R2S) built from source:
+a DTS patch is required (to switch the OTG port to device mode), which is absent from
+the prebuilt images and ImageBuilder. Alexander's decision of 13.10.2026 was a source build.
 
-| Артефакт | Путь |
+## What the build produces
+
+| Artifact | Path |
 |---|---|
-| sysupgrade-образ (squashfs) | `build/out/openwrt-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz` |
-| релизная копия того же образа | `build/out/openwrt-25.12.5-pppoe-bridge-r2s-squashfs-sysupgrade.img.gz` |
-| контрольные суммы | `build/out/sha256sums.txt` |
-| лог сборки | `build/last-build.log` (пишется в режиме `daemon`/при работе через systemd-run) |
-| исходное дерево сборки | `$BUILD_ROOT/openwrt`, результат там же: `bin/targets/rockchip/armv8/` |
+| sysupgrade image (squashfs) | `build/out/openwrt-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz` |
+| release copy of the same image | `build/out/openwrt-25.12.5-pppoe-bridge-r2s-squashfs-sysupgrade.img.gz` |
+| checksums | `build/out/sha256sums.txt` |
+| build log | `build/last-build.log` (written in `daemon` mode/when running via systemd-run) |
+| source build tree | `$BUILD_ROOT/openwrt`, with the result in the same tree: `bin/targets/rockchip/armv8/` |
 
-Версии в штатном имени нет — так формирует имя сам OpenWrt 25.12 (версия
-зашита внутрь: `append-metadata`). Поэтому `build.sh` кладёт рядом вторую
-копию под релизным именем `openwrt-25.12.5-pppoe-bridge-r2s-squashfs-sysupgrade.img.gz`
-(в имени видны версия и назначение; файл тот же самый — обе копии сверяются по
-`sha256`). `build/out/` создаётся скриптом и в git не попадает.
+The stock name contains no version—this is how OpenWrt 25.12 itself forms the name (the version
+is embedded by `append-metadata`). Therefore, `build.sh` places a second copy alongside it
+under the release name `openwrt-25.12.5-pppoe-bridge-r2s-squashfs-sysupgrade.img.gz`
+(the name shows the version and purpose; it is the same file—both copies are compared by
+`sha256`). `build/out/` is created by the script and is not committed to git.
 
-Текущий образ: OpenWrt 25.12.5, revision `r33051-f5dae5ece4`, sha256 обеих
-копий — в `build/out/sha256sums.txt`.
+Current image: OpenWrt 25.12.5, revision `r33051-f5dae5ece4`; the sha256 of both
+copies is in `build/out/sha256sums.txt`.
 
-Образ, собранный 14.10.2026 из master (S1–S6), проверен обоими наборами
-(`build/verify_image.sh` — 107 проверок, `tests/validate_image.sh` — 157 после
-фикса К1, оба зелёные): 11 152 462 байта (192 МиБ после распаковки; разделы
-ext4(`kernel`)/squashfs), FIT с `usb@ff580000.dr_mode = "peripheral"` и
-`usb@ff600000` — `"host"`, 187 пакетов в manifest, все 20 overlay-файлов
-совпадают с `files/` побайтово и по режимам (`etc/init.d/usbgadget`,
-`etc/init.d/pppoe-bridge`, `etc/init.d/factoryreset-usb` — `0755`), симлинки
+The image built on 14.10.2026 from master (S1–S6) passed both suites
+(`build/verify_image.sh` — 107 checks, `tests/validate_image.sh` — 157 after
+fix K1, both green): 11,152,462 bytes (192 MiB after decompression;
+ext4(`kernel`)/squashfs partitions), FIT with `usb@ff580000.dr_mode = "peripheral"` and
+`usb@ff600000` — `"host"`, 187 packages in the manifest, all 20 overlay files
+match `files/` byte-for-byte and by mode (`etc/init.d/usbgadget`,
+`etc/init.d/pppoe-bridge`, `etc/init.d/factoryreset-usb` — `0755`), and the symlinks
 `etc/rc.d/S19usbgadget`/`K90usbgadget`, `S18pppoe-bridge`/`K87pppoe-bridge`,
-`S99factoryreset-usb`, `S50pppoe-relay`/`K50pppoe-relay` на месте (иначе procd
-не запустит сервисы на загрузке), squashfs занимает 5,30 МиБ из
-128-мегабайтного раздела — остальные 122,69 МиБ отдаются под записываемый
-`rootfs_data` (RW-слой для `/etc/config`). sha256 образа —
+`S99factoryreset-usb`, `S50pppoe-relay`/`K50pppoe-relay` are present (otherwise procd
+will not start the services at boot). Squashfs occupies 5.30 MiB of the
+128 MB partition; the remaining 122.69 MiB is allocated to the writable
+`rootfs_data` (the RW layer for `/etc/config`). The image sha256 is
 `2f94ac6f85a6d2f06e4beab380069a2a61adcec6ca25b3b97f46617f84b4e625`
-(обе копии в `build/out/` совпадают). Приёмка на железе — `docs/flashing.md`
-и `docs/acceptance.md`.
+(both copies in `build/out/` match). On-device acceptance is covered by `docs/flashing.md`
+and `docs/acceptance.md`.
 
-## Требования к хосту сборки
+## Build host requirements
 
-Linux x86_64, ~20 ГБ диска, ≥8 ГБ RAM, интернет (git.openwrt.org,
-downloads.openwrt.org, cdn.kernel.org). Пакеты Debian/Ubuntu:
+Linux x86_64, ~20 GB of disk space, ≥8 GB RAM, and internet access (git.openwrt.org,
+downloads.openwrt.org, cdn.kernel.org). Debian/Ubuntu packages:
 
 ```sh
 sudo apt-get install -y build-essential g++ gawk gettext libncurses-dev \
@@ -50,10 +52,10 @@ sudo apt-get install -y build-essential g++ gawk gettext libncurses-dev \
     patch diffutils subversion git python3 python3-pyelftools swig libpython3-dev
 ```
 
-Проверка зависимостей делается самим buildroot (`make` ругается списком
-недостающего) и дублируется в `build/build.sh` (режим `prepare`).
+Dependencies are checked by buildroot itself (`make` reports a list of
+missing items) and again in `build/build.sh` (`prepare` mode).
 
-## Сборка с нуля
+## Building from scratch
 
 ```sh
 git clone https://github.com/bumberbrod/r2s-pppoe-bridge.git
@@ -61,154 +63,152 @@ cd r2s-pppoe-bridge
 build/build.sh
 ```
 
-Скрипт по шагам: клонирует `openwrt/openwrt@v25.12.5` в `$BUILD_ROOT/openwrt`,
-копирует туда наш DTS-патч (`build/patches/*.patch` →
-`target/linux/rockchip/patches-6.12/`) и overlay (`files/` → `files/` дерева),
-обновляет и устанавливает фиды, раскладывает `build/config.seed` в `.config`,
-делает `make defconfig`, затем `make -j$(nproc) download` и `make -j$(nproc)`.
+The script performs the following steps: clones `openwrt/openwrt@v25.12.5` into `$BUILD_ROOT/openwrt`,
+copies our DTS patch there (`build/patches/*.patch` →
+`target/linux/rockchip/patches-6.12/`) and the overlay (`files/` → the tree's `files/`),
+updates and installs the feeds, expands `build/config.seed` into `.config`,
+runs `make defconfig`, then `make -j$(nproc) download` and `make -j$(nproc)`.
 
-Полная сборка занимает ~2–2,5 часа с нуля (клон + фиды + скачивание `dl/`
-~1,1 ГБ + toolchain + ядро + пакеты). Прогон 13.10.2026 (6 параллельных
-задач; исходники, фиды и `dl/` уже на диске) занял 83 мин — от запуска
-`build.sh all` до готового sha256: подготовка (checkout + патчи + фиды +
-`.config`) ~1,5 мин, затем `make` (download + сборка) ~81 мин. Якоря прогона
-из журнала и дерева: unit `openwrt-r2s-build.service` — 17:34:15 → 18:57:16,
-`.config` после `defconfig` — 17:35:33, первые объекты `make` — 17:37,
-образ в дереве — 18:57:03. Пересборка того же дерева после правки только
-overlay (`files/`, без смены ядра/конфига — патч ядра всё равно
-перекомпилируется, его файл тоже менялся) — 24 мин (unit
-`openwrt-r2s-fix.service` 20:00:18 → 20:24:37), из них `prepare` ~0,5 мин.
-Поэтому её удобно
-запустить в фоне — лог пишется в `build/last-build.log`:
+A full build from scratch takes ~2–2.5 hours (clone + feeds + downloading `dl/`
+~1.1 GB + toolchain + kernel + packages). The 13.10.2026 run (6 parallel
+jobs; sources, feeds, and `dl/` already on disk) took 83 minutes—from launching
+`build.sh all` to the finished sha256: preparation (checkout + patches + feeds +
+`.config`) ~1.5 minutes, then `make` (download + build) ~81 minutes. Run landmarks
+from the journal and tree: unit `openwrt-r2s-build.service` — 17:34:15 → 18:57:16,
+`.config` after `defconfig` — 17:35:33, first `make` objects — 17:37,
+image in the tree — 18:57:03. Rebuilding the same tree after changing only the
+overlay (`files/`, without changing the kernel/configuration—the kernel patch is
+recompiled anyway because its file also changed) took 24 minutes (unit
+`openwrt-r2s-fix.service` 20:00:18 → 20:24:37), including `prepare` at ~0.5 minutes.
+It is therefore convenient to run it in the background; the log is written to `build/last-build.log`:
 
 ```sh
-build/build.sh daemon        # вернёт управление сразу, лог — build/last-build.log
+build/build.sh daemon        # returns immediately; log: build/last-build.log
 tail -f build/last-build.log
 ```
 
-Точечные режимы (удобно при отладке):
+Individual modes (convenient for debugging):
 
 ```sh
-build/build.sh prepare       # клон + патчи + overlay + фиды + .config
-build/build.sh build         # только make (после prepare) + сборка артефактов
-build/build.sh clean         # make clean (следующая сборка пересоберёт всё)
+build/build.sh prepare       # clone + patches + overlay + feeds + .config
+build/build.sh build         # only make (after prepare) + artifact assembly
+build/build.sh clean         # make clean (the next build rebuilds everything)
 ```
 
-Переменные окружения:
+Environment variables:
 
-| Переменная | Смысл | По умолчанию |
+| Variable | Meaning | Default |
 |---|---|---|
-| `BUILD_ROOT` | каталог дерева сборки | `$HOME/openwrt-r2s-build` |
-| `OPENWRT_TAG` | тег OpenWrt | `v25.12.5` |
-| `OPENWRT_REPO` | git-URL исходников | `https://git.openwrt.org/openwrt/openwrt.git` |
-| `JOBS` | параллелизм make | `nproc` |
-| `OUT_DIR` | куда копировать результат | `build/out` |
+| `BUILD_ROOT` | build tree directory | `$HOME/openwrt-r2s-build` |
+| `OPENWRT_TAG` | OpenWrt tag | `v25.12.5` |
+| `OPENWRT_REPO` | source git URL | `https://git.openwrt.org/openwrt/openwrt.git` |
+| `JOBS` | make parallelism | `nproc` |
+| `OUT_DIR` | where to copy the result | `build/out` |
 
-Повторный запуск — идемпотентен: повторно скачанное не качается, `.config`
-перезаписывается из `build/config.seed` (источник истины по конфигу — этот
-файл, а не `.config` в дереве).
+Rerunning is idempotent: previously downloaded files are not downloaded again, and `.config`
+is overwritten from `build/config.seed` (this file, not `.config` in the tree, is the
+source of truth for the configuration).
 
-### Память: лимит cgroup и `JOBS`
+### Memory: cgroup limit and `JOBS`
 
-`make -j$(nproc)` на 8 ядрах требует ~4–6 ГБ RAM в пике (gcc/cc1plus). Если
-сборка идёт из окружения с лимитом памяти (systemd-scope агента/воркера —
-например, 2.5 ГБ), cc1plus убивается OOM-killer'ом и `make` падает
-(`*** Terminated`) уже через час. Для фоновой сборки на такой машине:
+`make -j$(nproc)` on 8 cores requires ~4–6 GB RAM at peak (gcc/cc1plus). If
+the build runs in an environment with a memory limit (an agent/worker systemd scope—
+for example, 2.5 GB), cc1plus is killed by the OOM killer and `make` fails
+(`*** Terminated`) after as little as an hour. For a background build on such a machine:
 
 ```sh
 JOBS=6 systemd-run --user --unit=openwrt-r2s-build --collect \
   --property=MemoryMax=10G --no-block \
-  /bin/bash -lc 'cd <репо> && JOBS=6 bash build/build.sh all'
-systemctl --user status openwrt-r2s-build      # прогресс/память
+  /bin/bash -lc 'cd <repo> && JOBS=6 bash build/build.sh all'
+systemctl --user status openwrt-r2s-build      # progress/memory
 ```
 
-Так сборка идёт вне cgroup вызывающего процесса, переживает завершение
-сессии агента и видна в `systemctl --user`. Пик памяти юнита виден в
+This runs the build outside the calling process's cgroup, survives the end of the
+agent session, and is visible in `systemctl --user`. The unit's peak memory is shown by
 `systemctl --user show openwrt-r2s-build -p MemoryPeak`.
 
-## Проверка результата без железа
+## Verifying the result without hardware
 
-Всё сразу — одной командой (нужны `u-boot-tools` (dumpimage),
-`device-tree-compiler` (fdtdump), `e2fsprogs` (debugfs — он в `/sbin`),
-`squashfs-tools`, `python3`; `mtools` — только если boot-раздел FAT):
+Everything at once with one command each (requires `u-boot-tools` (dumpimage),
+`device-tree-compiler` (fdtdump), `e2fsprogs` (debugfs—it is in `/sbin`),
+`squashfs-tools`, `python3`; `mtools` is needed only if the boot partition is FAT):
 
 ```sh
-build/verify_image.sh                # берёт свежий образ из build/out/
-tests/validate_image.sh              # приёмочная валидация (карта S5), тоже берёт свежий образ
-tests/validate_image-negative.sh     # негативный контроль валидатора: образ-мутант без пакетного файла
+build/verify_image.sh                # takes the latest image from build/out/
+tests/validate_image.sh              # acceptance validation (S5 card), also takes the latest image
+tests/validate_image-negative.sh     # negative control for the validator: a mutant image without a package file
 ```
 
-`tests/validate_image.sh` — второй, «приёмочный» набор проверок того же образа
-(карта S5): раскладка squashfs+overlay (rootfs только для чтения, за squashfs
-остаётся место под `rootfs_data` — записываемый слой для `/etc/config`),
-побайтовое совпадение всех overlay-файлов и их режимов, наличие 30 обязательных
-файлов, которые приезжают не из `files/`, а из пакетов (conffile `ppp`, хендлер
-`lib/netifd/proto/ppp.sh`, `pppd`, демон и init релея, файлы плагина LuCI, стек
-WiFi с прошивками, `nft`, `dnsmasq`, сервис сети) — без них функции карт не
-поднимаются, а до фикса К1 их потеря не была видна вообще; разбор UCI-файлов
-образа (грамматика + смысловые проверки), синтаксис `busybox ash -n` у всех
-скриптов, отсутствие world-writable файлов в `/etc`, критичные пакеты в
-manifest, DTB (`dr_mode`) и инструменты overlay (`fstools`/`uci`/`firstboot`).
-Живая приёмка на железе — `docs/flashing.md` (прошивка и первый запуск) и
-`docs/acceptance.md` (чек-лист ТЗ).
+`tests/validate_image.sh` is the second, "acceptance" suite for the same image
+(S5 card): squashfs+overlay layout (read-only root filesystem, space remains after squashfs
+for `rootfs_data`—the writable layer for `/etc/config`), byte-for-byte matching of all
+overlay files and their modes, presence of 30 required files that come not from `files/`
+but from packages (the `ppp` conffile, the `lib/netifd/proto/ppp.sh` handler, `pppd`,
+the relay daemon and init script, LuCI plugin files, the WiFi stack with firmware,
+`nft`, `dnsmasq`, the network service)—without them the card features do not work,
+and before fix K1 their loss was not detected at all; parsing the image's UCI files
+(grammar + semantic checks), `busybox ash -n` syntax checks for all scripts,
+absence of world-writable files in `/etc`, critical packages in the manifest,
+DTB (`dr_mode`), and overlay tools (`fstools`/`uci`/`firstboot`).
+Live on-device acceptance is covered by `docs/flashing.md` (flashing and first boot) and
+`docs/acceptance.md` (the requirements checklist).
 
-`tests/validate_image-negative.sh` — доказательство того, что валидатор
-действительно сторожит: он собирает образ-мутант (вырезает из rootfs образа
-один обязательный файл и пересобирает squashfs/диск с той же таблицей
-разделов, без пересборки OpenWrt) и требует от валидатора красного exit 1
-ровно на этой проверке. Образ-эталон негатива и логи прогонов складываются
-в `build/out/neg/`.
+`tests/validate_image-negative.sh` proves that the validator actually guards the image:
+it builds a mutant image (removes one required file from the image rootfs and rebuilds
+the squashfs/disk with the same partition table, without rebuilding OpenWrt) and requires
+the validator to return a failing exit 1 on exactly that check. The negative reference
+image and run logs are stored in `build/out/neg/`.
 
-Скрипт распаковывает образ (gzip-поток + хвост `append-metadata`), определяет
-разделы по содержимому (boot — ext4 с меткой `kernel`, rootfs — squashfs),
-достаёт FIT (`kernel.img`) и выгружает из него DTB, проверяя
-`usb@ff580000.dr_mode = "peripheral"` (это `usb20_otg`) и что USB3
-(`usb@ff600000`) остался `host`; сверяет overlay-файлы внутри rootfs с
-`files/` репозитория байт-в-байт и по режимам (каждый файл `files/` обязан
-быть в списке `OVL`, иначе FAIL) — в частности `etc/init.d/usbgadget` должен
-быть `0755`, а симлинки `etc/rc.d/S19usbgadget`/`K90usbgadget` на месте, иначе
-procd не запустит гаджет (`execlp` даёт EACCES на 0644); проверяет модули
-гаджета (rndis/ecm/ncm/acm, libcomposite, dwc2, configfs, udc-core) и LuCI;
-проверяет стек карты S4 — модули WiFi/накопителя (`mt7601u.ko`, `rtl8xxxu.ko`,
+The script unpacks the image (gzip stream + `append-metadata` trailer), identifies
+partitions by their contents (boot—ext4 labeled `kernel`, rootfs—squashfs),
+extracts the FIT (`kernel.img`) and dumps the DTB from it, checking
+`usb@ff580000.dr_mode = "peripheral"` (this is `usb20_otg`) and that USB3
+(`usb@ff600000`) remains `host`; it compares the overlay files inside rootfs with
+the repository's `files/` byte-for-byte and by mode (every `files/` file must be
+in the `OVL` list, otherwise FAIL)—in particular, `etc/init.d/usbgadget` must be
+`0755`, and the symlinks `etc/rc.d/S19usbgadget`/`K90usbgadget` must be present, otherwise
+procd will not start the gadget (`execlp` returns EACCES on 0644); it checks the gadget
+modules (rndis/ecm/ncm/acm, libcomposite, dwc2, configfs, udc-core) and LuCI;
+it checks the S4 card stack—WiFi/storage modules (`mt7601u.ko`, `rtl8xxxu.ko`,
 `ath9k_htc.ko`, `cfg80211.ko`, `mac80211.ko`, `usb-storage.ko`, `vfat.ko`),
-прошивки (`mediatek/mt7601u.bin`, `ath9k_htc/htc_9271-1.4.0.fw`,
+firmware (`mediatek/mt7601u.bin`, `ath9k_htc/htc_9271-1.4.0.fw`,
 `rtlwifi/rtl8188eufw.bin`, `rtlwifi/rtl8192eu_nic.bin`), `wpad`, `/sbin/wifi`,
-`iw`, штатные скрипты подсистем `hotplug.d/ieee80211/10-wifi-detect` (создаёт
-секции радио) и `hotplug.d/block/10-mount` (fstab-автомонтирование; каталоги
-подсистем создаёт наш overlay, см. `docs/wifi-reset.md` §3), и что
-`/etc/config/wireless` в образе НЕТ (конфиг радио
-генерируется при появлении адаптера);
-сверяет метаданные образа штатным `fwtool`. Ниже — то же самое вручную.
+`iw`, the stock subsystem scripts `hotplug.d/ieee80211/10-wifi-detect` (creates
+radio sections) and `hotplug.d/block/10-mount` (fstab automounting; our overlay creates
+the subsystem directories, see `docs/wifi-reset.md` §3), and that
+`/etc/config/wireless` is NOT in the image (the radio configuration
+is generated when an adapter appears);
+it verifies the image metadata with the stock `fwtool`. The same procedure manually is below.
 
-### 1. DTS-патч действительно в образе
+### 1. The DTS patch is actually in the image
 
-sysupgrade-образ — это gzip'нутый дисковый образ (MBR), а не tar; после
-gzip-потока идут метаданные OpenWrt (fwimage-трейлер `FWx0`), поэтому `gzip`
-и говорит «trailing garbage» — это нормально. Разделы: 1 — ext4 с меткой
-`kernel` (внутри `kernel.img` = FIT с ядром и DTB, и `boot.scr`), 2 — squashfs
-(rootfs). Оба помечены в MBR типом `0x83` (`scripts/gen_image_generic.sh`):
-разделы надо определять по содержимому. Проверка:
+The sysupgrade image is a gzipped disk image (MBR), not a tar archive; OpenWrt metadata
+(an fwimage `FWx0` trailer) follows the gzip stream, so `gzip` reports
+"trailing garbage"—this is normal. Partitions: 1—ext4 labeled
+`kernel` (containing `kernel.img` = FIT with the kernel and DTB, and `boot.scr`), 2—squashfs
+(rootfs). Both are marked type `0x83` in the MBR (`scripts/gen_image_generic.sh`):
+partitions must be identified by their contents. Check:
 
 ```sh
 gunzip -k build/out/openwrt-*-nanopi-r2s-squashfs-sysupgrade.img.gz
-# 1) LBA/размеры разделов: sfdisk -d <img> либо разбор MBR (записи с 446-го байта,
-#    LBA по смещению 8, размер по 12) — ФС смотреть по сигнатуре раздела
-# 2) boot-раздел (ext4, метка "kernel") → FIT; usb0/… — см. debugfs
+# 1) Partition LBAs/sizes: sfdisk -d <img> or parse the MBR (entries from byte 446,
+#    LBA at offset 8, size at 12)—identify filesystems by the partition signature
+# 2) boot partition (ext4, label "kernel") → FIT; for usb0/… see debugfs
 dd if=<img> of=boot.part bs=512 skip=<LBA> count=<SECTORS>
 /sbin/debugfs -R "ls -l /" boot.part          # kernel.img, boot.scr
 /sbin/debugfs -R "dump /kernel.img fit.bin" boot.part
 dumpimage -l fit.bin                          # FIT: kernel-1 + fdt-1
-dumpimage -T flat_dt -p 1 -o r2s.dtb fit.bin  # fdt-1 (проверить номер по листингу)
-fdtdump r2s.dtb > r2s.dts                     # в файл: grep -q в пайпе от fdtdump
-                                              # под pipefail даёт ложный FAIL (SIGPIPE)
-grep -A6 "usb@ff580000" r2s.dts               # ожидаем dr_mode = "peripheral"
+dumpimage -T flat_dt -p 1 -o r2s.dtb fit.bin  # fdt-1 (check the number against the listing)
+fdtdump r2s.dtb > r2s.dts                     # to a file: grep -q in an fdtdump pipeline
+                                              # produces a false FAIL under pipefail (SIGPIPE)
+grep -A6 "usb@ff580000" r2s.dts               # expect dr_mode = "peripheral"
 ```
 
-Лейблы устройств (`usb20_otg`) в dtb не сохраняются — узел адресуется по
-адресу: `usb@ff580000` (DWC2 OTG на R2S), `usb@ff600000` — `usbdrd3` (USB3,
-должен остаться `host`).
+Device labels (`usb20_otg`) are not preserved in the dtb—the node is addressed by
+address: `usb@ff580000` (DWC2 OTG on the R2S), `usb@ff600000`—`usbdrd3` (USB3,
+which must remain `host`).
 
-Ожидаемый фрагмент:
+Expected fragment:
 
 ```
 usb@ff580000 {
@@ -219,21 +219,21 @@ usb@ff580000 {
 };
 ```
 
-### 2. Overlay-файлы (UCI/shell) валидны
+### 2. Overlay files (UCI/shell) are valid
 
 ```sh
-python3 build/validate_overlay.py files/etc/config   # статический разбор UCI
-sh -n files/etc/init.d/usbgadget                     # синтаксис init-скрипта
+python3 build/validate_overlay.py files/etc/config   # static UCI parsing
+sh -n files/etc/init.d/usbgadget                     # init script syntax
 ```
 
-Скрипт проверяет не только синтаксис, но и смысл: адрес mgmt, членство usb0 в
-мосту, пул DHCP 10.67.0.2–50, опцию роутера, отключённый DHCP на wan/lan,
-правила зоны mgmt (22/80/443/DHCP), forward=REJECT, `usb_mode` по умолчанию.
+The script checks semantics as well as syntax: the mgmt address, usb0 membership in
+the bridge, the DHCP pool 10.67.0.2–50, the router option, disabled DHCP on wan/lan,
+mgmt zone rules (22/80/443/DHCP), forward=REJECT, and the default `usb_mode`.
 
-### 3. Состав пакетов образа
+### 3. Image package contents
 
-Образ — не tar, а gzip'нутый дисковый образ (см. п.1), поэтому распаковываем
-раздел, а не архив:
+The image is a gzipped disk image, not a tar archive (see item 1), so unpack
+the partition rather than an archive:
 
 ```sh
 gunzip -k build/out/openwrt-*-sysupgrade.img.gz
@@ -241,104 +241,104 @@ sudo losetup -Pf --show openwrt-*-sysupgrade.img   # /dev/loopNp1 (boot, ext4), 
 unsquashfs -l /dev/loopNp2 | grep -E 'usb_f_(rndis|ecm|ncm|acm)|libcomposite|dwc2|luci'
 ```
 
-(нужен пакет `squashfs-tools`; всё это уже делает `build/verify_image.sh`).
+(The `squashfs-tools` package is required; `build/verify_image.sh` already does all of this.)
 
-Пакеты релея PPPoE (карты S6/S9) в образе: `rp-pppoe-common` (ставит
-`/etc/config/pppoe`), `rp-pppoe-relay` (`/usr/sbin/pppoe-relay` +
-`/etc/init.d/pppoe-relay`, START=50). Отдельные kmod'ы для фильтров релея не
-нужны: ACL (bridge-семейство, `CONFIG_NF_TABLES_BRIDGE`) и сторож
-односторонности (netdev-семейство + хук ingress, `CONFIG_NF_TABLES_NETDEV`,
-`CONFIG_NETFILTER_INGRESS`) вкомпилированы в `nf_tables.ko`
-(`net/netfilter/nft_chain_filter.o`), а его ставит `kmod-nft-core`. Проверки
-(пакеты в manifest, `nf_tables.ko` в rootfs, секция `relay` в образе
-выключена по умолчанию) делает `build/verify_image.sh`; поведение фильтров —
-`tests/relay-netns-test.sh` и `tests/relay-wan-netns-test.sh` на живом ядре.
+The PPPoE relay packages (S6/S9 cards) in the image are: `rp-pppoe-common` (installs
+`/etc/config/pppoe`) and `rp-pppoe-relay` (`/usr/sbin/pppoe-relay` +
+`/etc/init.d/pppoe-relay`, START=50). Separate kmods for the relay filters are not
+needed: the ACL (bridge family, `CONFIG_NF_TABLES_BRIDGE`) and the
+one-way WAN filter (netdev family + ingress hook, `CONFIG_NF_TABLES_NETDEV`,
+`CONFIG_NETFILTER_INGRESS`) are compiled into `nf_tables.ko`
+(`net/netfilter/nft_chain_filter.o`), which is installed by `kmod-nft-core`. The checks
+(packages in the manifest, `nf_tables.ko` in rootfs, the `relay` section in the image
+disabled by default) are performed by `build/verify_image.sh`; filter behavior is checked by
+`tests/relay-netns-test.sh` and `tests/relay-wan-netns-test.sh` on a live kernel.
 
-### 4. Режимы overlay-файлов и симлинки `rc.d`
+### 4. Overlay file modes and `rc.d` symlinks
 
-`rsync -a` сохраняет режимы `files/` в rootfs, но гарнесс раньше сверял
-только содержимое — и образ с неисполняемым init-скриптом прошёл как «всё
-ок». procd на загрузке вызывает `/etc/rc.d/S19usbgadget` через `execlp`, а
-файл `0644` даёт `EACCES` (симлинки `rc.d` сборка создаёт и без `+x` — она
-вызывает `rc.common enable` через `bash`, поэтому сборка ошибку не заметит):
+`rsync -a` preserves the `files/` modes in rootfs, but the harness previously compared
+only contents—so an image with a non-executable init script passed as "all
+OK". At boot, procd invokes `/etc/rc.d/S19usbgadget` via `execlp`, and
+a `0644` file produces `EACCES` (the build creates the `rc.d` symlinks even without `+x`—it
+invokes `rc.common enable` through `bash`, so the build does not notice the error):
 
 ```sh
-dd if=disk.img of=root.sqfs bs=512 skip=<LBA rootfs> count=<размер>
+dd if=disk.img of=root.sqfs bs=512 skip=<rootfs LBA> count=<size>
 unsquashfs -ll root.sqfs | grep -E 'usbgadget|firewall.user'
 #   -rwxr-xr-x root/root  10390 ... squashfs-root/etc/init.d/usbgadget
 #   lrwxrwxrwx root/root     19 ... squashfs-root/etc/rc.d/S19usbgadget -> ../init.d/usbgadget
 unsquashfs -q -d out root.sqfs etc/init.d/usbgadget
-stat -c '%a %n' out/etc/init.d/usbgadget      # ожидаем 755
+stat -c '%a %n' out/etc/init.d/usbgadget      # expect 755
 ```
 
-Для конфигов overlay режим — `644` (совпадает с `files/`), `+x` им не нужен:
-`uci-defaults` читается штатным `uci_apply_defaults` через source, конфиги
-разбирает `uci`.
+Overlay configuration files use mode `644` (matching `files/`) and do not need `+x`:
+`uci-defaults` is read by the stock `uci_apply_defaults` via source, and configuration
+files are parsed by `uci`.
 
-## Что кладётся в образ (overlay `files/`)
+## What goes into the image (the `files/` overlay)
 
-| Файл | Назначение |
+| File | Purpose |
 |---|---|
-| `etc/config/network` | `br-mgmt` = мост управления (порт usb0), mgmt 10.67.0.1/24; wan=eth0, lan=br-lan (порт eth1) без адресов |
-| `etc/config/dhcp` | dnsmasq: инстанс `mgmt` (br-mgmt, пул 10.67.0.2–50, опция роутера 10.67.0.1) и инстанс `clients` (клиентский мост, DHCP-only, карта S2) |
-| `etc/config/firewall` | зона mgmt: вход только 22/80/443/DHCP, forward REJECT; зоны wan/lan — вход REJECT, без NAT; `forward lan→wan` для клиентского трафика |
-| `etc/config/dropbear` | SSH только на mgmt-интерфейсе |
-| `etc/config/uhttpd` | LuCI на 10.67.0.1:80 и :443 (самоподписанный сертификат) |
-| `etc/config/pppoe-bridge` | схема конфига моста (карты S2 + ДОП + S6/S9/S13): `settings` (в т.ч. `addr_mode` — по умолчанию `net30`, `redial_*`, `lcp_echo_*`), секция `relay` (релей PPPoE LAN↔WAN; по умолчанию `enabled '0'`), пустые session[]/binding[]; пример — `etc/pppoe-bridge.example` |
-| `etc/dnsmasq.clients.conf` | статическая часть DHCP клиентского сегмента: `dhcp-ignore=#known` (опцию 26 с MTU генерирует движок) |
-| `etc/init.d/usbgadget` | сборочный конфиг USB-гаджета (START=19): ACM + Ethernet-функция, привязка к UDC, добавление usb0 в br-mgmt; постоянный надзор (карта S14): возврат usb0 в мост после пере-энумерации, пере-bind UDC при потере carrier, перезапуск login на ttyGS0 |
-| `etc/init.d/pppoe-bridge` | движок S2 (START=18): раскладка сессий в network/зоны firewall, применение к поднятым сессиям, status/stop; там же раскладка секции `relay` в `/etc/config/pppoe`, её фильтры (сторож WAN netdev-ingress и ACL клиентского моста) и fail-closed (карты S6/S9) |
-| `etc/hotplug.d/iface/99-pppoe-bridge` | события PPPoE-сессий S2 (ifup/ifupdate/ifdown/ifup-failed/free): правила, адреса, выдачи DHCP, ARP, MSS-clamp, решение о повторном наборе; события wan/lan дополнительно возвращают релей к конфигурации и переставляют сторож WAN при смене MAC порта (карты S6/S9) |
-| `etc/hotplug.d/ieee80211/99-pppoe-bridge-ap` | появление USB-WiFi-адаптера: открытая точка доступа `PPPoEBridge<MAC>` в сети mgmt (карта S4) |
-| `etc/hotplug.d/block/99-factory-reset` | появление USB-носителя с файлом `FACTORY_RESET` в корне: сброс на дефолт (карта S4) |
-| `etc/init.d/factoryreset-usb` | скан носителей при загрузке (START=99) и `status` — сухой отчёт без сброса (карта S4) |
-| `usr/lib/pppoe-bridge/wifi-ap.sh` | логика автоподъёма WiFi-AP (общая для hotplug и хостовых тестов) |
-| `usr/lib/pppoe-bridge/factory-reset.sh` | логика сброса флешкой (общая для hotplug, init.d и хостовых тестов) |
-| `usr/lib/pppoe-bridge/common.sh` | логика движка S2 (общая для init.d, hotplug и хостовых тестов) + функции релея S6/S9 (`pb_relay_*`, в т.ч. сторож односторонности `pb_relay_wan_guard_*`) |
-| `etc/uci-defaults/70-pppoe-bridge-s1` | первый запуск: MAC wan/lan из CID SD-карты, hostname, часовой пояс |
-| `etc/uci-defaults/80-pppoe-bridge` | первый запуск S2: разложить включённые сессии в network до старта netifd |
-| `etc/firewall.user` | точка расширения fw4 (`include` в `etc/config/firewall`); штатных правил нет — зоны и правила живут в UCI |
-| `etc/pppoe-bridge.example` | полный пример `pppoe-bridge` (две сессии + два клиента по MAC; релей показан выключенным) |
+| `etc/config/network` | `br-mgmt` = management bridge (usb0 port), mgmt 10.67.0.1/24; wan=eth0, lan=br-lan (eth1 port) without addresses |
+| `etc/config/dhcp` | dnsmasq: the `mgmt` instance (br-mgmt, pool 10.67.0.2–50, router option 10.67.0.1) and the `clients` instance (client bridge, DHCP-only, S2 card) |
+| `etc/config/firewall` | mgmt zone: inbound only 22/80/443/DHCP, forward REJECT; wan/lan zones—inbound REJECT, no NAT; `forward lan→wan` for client traffic |
+| `etc/config/dropbear` | SSH only on the mgmt interface |
+| `etc/config/uhttpd` | LuCI on 10.67.0.1:80 and :443 (self-signed certificate) |
+| `etc/config/pppoe-bridge` | bridge configuration schema (S2 + ADDITIONAL + S6/S9/S13 cards): `settings` (including `addr_mode`—default `net30`, `redial_*`, `lcp_echo_*`), the `relay` section (PPPoE relay LAN↔WAN; default `enabled '0'`), empty session[]/binding[]; example—`etc/pppoe-bridge.example` |
+| `etc/dnsmasq.clients.conf` | static part of client-segment DHCP: `dhcp-ignore=#known` (the engine generates option 26 with the MTU) |
+| `etc/init.d/usbgadget` | USB gadget assembly configuration (START=19): ACM + Ethernet function, binding to the UDC, adding usb0 to br-mgmt; continuous supervision (S14 card): return usb0 to the bridge after re-enumeration, re-bind the UDC when carrier is lost, restart login on ttyGS0 |
+| `etc/init.d/pppoe-bridge` | S2 engine (START=18): renders sessions into network/firewall zones, applies them to established sessions, status/stop; also renders the `relay` section into `/etc/config/pppoe`, its filters (the WAN netdev-ingress one-way WAN filter and the client-bridge ACL), and fail-closed behavior (S6/S9 cards) |
+| `etc/hotplug.d/iface/99-pppoe-bridge` | S2 PPPoE session events (ifup/ifupdate/ifdown/ifup-failed/free): rules, addresses, DHCP leases, ARP, MSS clamp, redial decision; wan/lan events also restore the relay configuration and rebuild the one-way WAN filter when the port MAC changes (S6/S9 cards) |
+| `etc/hotplug.d/ieee80211/99-pppoe-bridge-ap` | USB WiFi adapter appears: open access point `PPPoEBridge<MAC>` on the mgmt network (S4 card) |
+| `etc/hotplug.d/block/99-factory-reset` | USB storage appears with a `FACTORY_RESET` file in its root: factory reset (S4 card) |
+| `etc/init.d/factoryreset-usb` | scans storage at boot (START=99) and provides `status`—a dry-run report without resetting (S4 card) |
+| `usr/lib/pppoe-bridge/wifi-ap.sh` | WiFi AP auto-start logic (shared by hotplug and host checks) |
+| `usr/lib/pppoe-bridge/factory-reset.sh` | USB flash drive reset logic (shared by hotplug, init.d, and host checks) |
+| `usr/lib/pppoe-bridge/common.sh` | S2 engine logic (shared by init.d, hotplug, and host checks) + S6/S9 relay functions (`pb_relay_*`, including the `pb_relay_wan_guard_*` one-way WAN filter functions) |
+| `etc/uci-defaults/70-pppoe-bridge-s1` | first boot: wan/lan MAC from the SD card CID, hostname, time zone |
+| `etc/uci-defaults/80-pppoe-bridge` | S2 first boot: render enabled sessions into network before netifd starts |
+| `etc/firewall.user` | fw4 extension point (`include` in `etc/config/firewall`); no stock rules—zones and rules live in UCI |
+| `etc/pppoe-bridge.example` | complete `pppoe-bridge` example (two sessions + two clients by MAC; the relay is shown disabled) |
 
-Механика S2 (полумост: снятие публичного IP с ppp, `<IP/24>.1` на клиентском
-мосту, policy-routing по source-IP, выдачи DHCP по MAC) — `docs/pppoe-engine.md`.
-Хостовые проверки: `tests/pppoe-engine-test.sh` (логика на моках) и
-`tests/dhcp-netns-test.sh` (настоящий dnsmasq + udhcpc в netns, нужен root).
+The S2 mechanism (half-bridge: removing the public IP from ppp, `<IP/24>.1` on the client
+bridge, source-IP policy routing, MAC-based DHCP leases) is described in `docs/pppoe-engine.md`.
+Host checks: `tests/pppoe-engine-test.sh` (logic with mocks) and
+`tests/dhcp-netns-test.sh` (real dnsmasq + udhcpc in netns, root required).
 
-Пакеты S4 (WiFi-AP + сброс флешкой) — в `build/config.seed`:
+The S4 packages (WiFi AP + USB flash drive reset) are in `build/config.seed`:
 `kmod-mt7601u` (+`mt7601u-firmware`), `kmod-rtl8xxxu` (+`rtl8188eu-firmware`,
 `rtl8192eu-firmware`), `kmod-ath9k-htc` (+`ath9k-htc-firmware`), `wpad-mini`
-(+`wifi-scripts`, `iw`, `wireless-regdb`, `hostapd-common` как зависимости),
-`kmod-usb-storage`, `kmod-fs-vfat`, `block-mount`. Пакеты релея PPPoE (карта
-S6) — там же: `rp-pppoe-common` (ставит `/etc/config/pppoe`) и `rp-pppoe-relay`
-(`/usr/sbin/pppoe-relay`, `/etc/init.d/pppoe-relay`). `kmod-usb2` (EHCI) не
-ставится: на RK3328 EHCI-контроллера нет (USB2 встроен в ядро таргета).
-Поведение, проверка и список поддержанных чипов — `docs/wifi-reset.md`.
+(+`wifi-scripts`, `iw`, `wireless-regdb`, `hostapd-common` as dependencies),
+`kmod-usb-storage`, `kmod-fs-vfat`, `block-mount`. The PPPoE relay packages (S6
+card) are there as well: `rp-pppoe-common` (installs `/etc/config/pppoe`) and `rp-pppoe-relay`
+(`/usr/sbin/pppoe-relay`, `/etc/init.d/pppoe-relay`). `kmod-usb2` (EHCI) is not
+installed: RK3328 has no EHCI controller (USB2 is built into the target kernel).
+Behavior, verification, and the list of supported chips are in `docs/wifi-reset.md`.
 
-DTS-патч: `build/patches/900-arm64-dts-rockchip-nanopi-r2s-usb20-otg-peripheral.patch`
-(`usb20_otg.dr_mode: "host" → "peripheral"` — без него `/sys/class/udc` пуст и
-configfs-гаджет не поднимается).
+DTS patch: `build/patches/900-arm64-dts-rockchip-nanopi-r2s-usb20-otg-peripheral.patch`
+(`usb20_otg.dr_mode: "host" → "peripheral"`—without it `/sys/class/udc` is empty and
+the configfs gadget does not start).
 
-## Первый запуск на устройстве
+## First boot on the device
 
-1. Записать образ на SD-карту (`dd if=...img.gz` после `gunzip`, либо
-   `sysupgrade -n` из уже стоящего OpenWrt).
-2. Подключить MicroUSB/USB-C к ПК (порт USB 3.x — бюджет питания 4.5 Вт;
-   USB 2.0 даёт 2.5 Вт, этого мало под нагрузкой, см. п.1.5 исследования).
-3. Через несколько секунд на ПК появятся **два** устройства:
-   - `/dev/ttyACM0` (или COM-порт) — консоль устройства. Открыть любым
-     терминалом (115200/любая скорость, CDC-ACM), получить shell root.
-     Пароль root по умолчанию **пустой** — так устроен OpenWrt (`ttylogin=0`),
-   - Ethernet-адаптер (RNDIS в Windows, ECM/NCM в Linux/macOS), которому
-     dnsmasq выдаст 10.67.0.2.
-4. Первым делом задать пароль: `passwd` (после этого работает SSH и LuCI).
-5. Веб: <http://10.67.0.1/> (и https://10.67.0.1/), SSH: `ssh root@10.67.0.1`.
-6. Смена класса USB-эмуляции (Windows/Linux):
+1. Write the image to the SD card (`dd if=...img.gz` after `gunzip`, or
+   `sysupgrade -n` from an existing OpenWrt installation).
+2. Connect MicroUSB/USB-C to the PC (a USB 3.x port—4.5 W power budget;
+   USB 2.0 provides 2.5 W, which is insufficient under load; see item 1.5 of the research).
+3. After a few seconds, **two** devices appear on the PC:
+   - `/dev/ttyACM0` (or a COM port)—the device console. Open it with any
+     terminal (115200/any speed, CDC-ACM) to get a root shell.
+     The default root password is **empty**—this is how OpenWrt works (`ttylogin=0`),
+   - an Ethernet adapter (RNDIS on Windows, ECM/NCM on Linux/macOS), to which
+     dnsmasq assigns 10.67.0.2.
+4. Set a password first: `passwd` (SSH and LuCI work after this).
+5. Web: <http://10.67.0.1/> (and https://10.67.0.1/), SSH: `ssh root@10.67.0.1`.
+6. Changing the USB emulation class (Windows/Linux):
    `uci set pppoe-bridge.settings.usb_mode='ecm'; uci commit; /etc/init.d/usbgadget restart`,
-   кабель переподключить. Доступен также `usb_serial '0'` — гаджет только с
-   Ethernet-функцией (без консоли).
+   then reconnect the cable. `usb_serial '0'` is also available—a gadget with only the
+   Ethernet function (no console).
 
-Проверка на устройстве одной командой:
+On-device check with one command:
 
 ```sh
 /etc/init.d/usbgadget status
@@ -351,9 +351,9 @@ configfs-гаджет не поднимается).
 # надзор:       pid 1234, цикл 5 с
 ```
 
-## Границы карты S1
+## S1 card boundaries
 
-PPPoE-движок (сессии, MAC-биндинг, half-bridge), LuCI-плагин `pppoe-bridge`,
-WiFi-AP на USB-адаптере и сброс флешкой — отдельные карты (S2–S4);
-финальная сборка и приёмка образа — S5. В этом образе `session[]`/`binding[]`
-пусты, трафик через устройство не маршрутизируется.
+The PPPoE engine (sessions, MAC binding, half-bridge), the `pppoe-bridge` LuCI plugin,
+WiFi AP on a USB adapter, and USB flash drive reset are separate cards (S2–S4);
+the final image build and acceptance are S5. In this image, `session[]`/`binding[]`
+are empty and traffic is not routed through the device.

@@ -1,72 +1,75 @@
 # R2S PPPoE Bridge
 
-**Русский** | [English](README.en.md) | [简体中文](README.zh-CN.md)
+[Русский](README.ru.md) | **English** | [简体中文](README.zh-CN.md)
 
-Загрузочный образ OpenWrt для NanoPi R2S (SD-карта): прозрачный
-преобразователь PPPoE-клиента в IP/DHCP.
+A bootable OpenWrt image for the NanoPi R2S (SD card) that transparently
+bridges PPPoE clients to IP/DHCP.
 
-## Возможности устройства
+## Device features
 
-- Порт 1 (WAN) — один или несколько PPPoE-клиентов к провайдеру
-  (разные логины/пароли, несколько одновременных сессий).
-- Порт 2 (LAN) — независимый DHCP-сервер; каждое подключённое устройство
-  по MAC-адресу привязывается к конкретной PPPoE-сессии и получает ровно тот
-  IP, который провайдер выдал по PPPoE. Трафик Ethernet/IP ↔ PPPoE/IP
-  ходит прозрачно в обе стороны, без NAT.
-- Порт управления (USB-Ethernet gadget, эмуляция CDC-ECM / RNDIS / NCM —
-  выбирается конфигом): устройство видно на ПК как Ethernet-адаптер.
-  DHCP выдаёт ПК адрес 10.67.0.2, само устройство доступно как 10.67.0.1.
-- Веб-интерфейс LuCI на 10.67.0.1: статус и редактирование PPPoE-сессий,
-  MAC-привязки, DHCP порта управления, выбор типа USB-эмуляции и диагностика.
-- SSH root через порт управления.
-- WiFi (опция): при подключении поддерживаемого USB-WiFi-адаптера
-  автоматически поднимается открытая точка доступа `PPPoEBridge<mac>`,
-  выдающая клиентам адреса из пула 10.67.0.0/24 — второй путь к LuCI и SSH.
-- Rootfs read-only (squashfs), логи — tmpfs; конфигурация хранится в текстовых
-  UCI-файлах и доступна для редактирования через веб-интерфейс или SSH.
-- Сброс к настройкам по умолчанию: USB-флешка со специальным файлом при загрузке.
-- PPPoE pass-through (relay): прозрачный проброс PPPoE discovery/session
-  между LAN и WAN параллельно с собственными сессиями устройства. По умолчанию
-  выключен; при включении обслуживает только сессии с LAN-стороны и требует
-  работающего одностороннего фильтра на WAN. Подробности — `docs/pppoe-relay.md`.
-- MAC клиента на WAN: сессия с `option client_mac_mode '1'` поднимается через
-  macvlan с MAC привязанного клиента, а не с MAC порта устройства. Требуется
-  ровно одна MAC-привязка; по умолчанию режим выключен. Подробности —
-  `docs/pppoe-engine.md`, раздел 12.
+- Port 1 (WAN): one or more PPPoE clients connected to the ISP, with separate
+  credentials and multiple simultaneous sessions.
+- Port 2 (LAN): an independent DHCP server. Each connected device is bound to
+  a specific PPPoE session by MAC address and receives exactly the IP address
+  assigned by the ISP over PPPoE. Ethernet/IP ↔ PPPoE/IP traffic is forwarded
+  transparently in both directions without NAT.
+- Management port (USB-Ethernet gadget with selectable CDC-ECM, RNDIS, or NCM
+  emulation): the device appears on the PC as an Ethernet adapter. DHCP assigns
+  10.67.0.2 to the PC, while the device itself is available at 10.67.0.1.
+- LuCI web interface at 10.67.0.1: PPPoE session status and editing, MAC
+  bindings, management-port DHCP, USB emulation selection, and diagnostics.
+- Root SSH access through the management port.
+- Optional WiFi: when a supported USB WiFi adapter is connected, the device
+  automatically starts an open `PPPoEBridge<mac>` access point and assigns
+  clients addresses from the 10.67.0.0/24 pool, providing a second path to
+  LuCI and SSH.
+- Read-only root filesystem (squashfs) and logs in tmpfs. Configuration is
+  stored in text-based UCI files and can be edited through the web interface
+  or SSH.
+- Factory reset using a USB flash drive with a dedicated marker file at boot.
+- PPPoE pass-through (relay): transparent forwarding of PPPoE discovery and
+  session packets between LAN and WAN alongside the device's own sessions.
+  Disabled by default. When enabled, it serves only LAN-side sessions and
+  requires a working one-way WAN filter. See `docs/pppoe-relay.md`.
+- Client MAC on WAN: a session with `option client_mac_mode '1'` uses macvlan
+  with the bound client's MAC address instead of the device port's MAC address.
+  Exactly one MAC binding is required; this mode is disabled by default. See
+  `docs/pppoe-engine.md`, section 12.
 
-## Готовый образ
+## Prebuilt image
 
-Готовый sysupgrade-образ и его SHA-256 опубликованы в разделе
+The prebuilt sysupgrade image and its SHA-256 checksum are available in
 [Releases](https://github.com/bumberbrod/r2s-pppoe-bridge/releases).
-Инструкция по прошивке и первому запуску — `docs/flashing.md`.
+For flashing and first-boot instructions, see `docs/flashing.md`.
 
-## Структура репозитория
+## Repository structure
 
-- `build/` — сборка образа: `build.sh` (OpenWrt 25.12.5, DTS-патч, overlay,
-  sysupgrade), `config.seed`, `patches/`, `validate_overlay.py`,
-  `verify_image.sh`; результат — `build/out/`. См. `docs/build.md`.
-- `files/` — overlay rootfs: UCI-конфиги, init- и hotplug-скрипты,
-  USB-gadget, движок PPPoE, WiFi и сброс через USB-флешку.
-- `luci-app-pppoe-bridge/` — LuCI-плагин: вкладки «Сессии PPPoE»,
-  «Привязки», «Статус», «Диагностика» и «Управление». Исходные строки
-  интерфейса английские, переводы — в `po/ru` и `po/zh_Hans`.
-- `docs/` — технические решения, описание подсистем, сборка, прошивка,
-  диагностика и чек-лист живой приёмки.
-- `tests/` — хостовые и netns-проверки движка PPPoE, DHCP, LuCI, procd,
-  WiFi/сброса, PPPoE-relay, MAC-спуфинга и собранного образа.
+- `build/`: image build files, including `build.sh` (OpenWrt 25.12.5, DTS patch,
+  overlay, sysupgrade), `config.seed`, `patches/`, `validate_overlay.py`, and
+  `verify_image.sh`. Build output is written to `build/out/`. See `docs/build.md`.
+- `files/`: rootfs overlay containing UCI configuration, init and hotplug
+  scripts, USB gadget support, the PPPoE engine, WiFi support, and USB flash
+  drive factory reset.
+- `luci-app-pppoe-bridge/`: LuCI plugin with PPPoE Sessions, Bindings, Status,
+  Diagnostics, and Management tabs. Interface source strings are in English;
+  translations are in `po/ru` and `po/zh_Hans`.
+- `docs/`: design decisions, subsystem documentation, build and flashing
+  instructions, diagnostics, and the on-device acceptance checklist.
+- `tests/`: host and netns tests for the PPPoE engine, DHCP, LuCI, procd,
+  WiFi/reset, PPPoE relay, MAC spoofing, and the built image.
 
-## Сборка и проверка
+## Building and verification
 
-- Сборка: `docs/build.md`.
-- Прошивка и первый запуск: `docs/flashing.md`.
-- Живая приёмка: `docs/acceptance.md`.
-- Диагностика: `docs/troubleshooting.md`.
+- Building: `docs/build.md`.
+- Flashing and first boot: `docs/flashing.md`.
+- On-device acceptance: `docs/acceptance.md`.
+- Diagnostics: `docs/troubleshooting.md`.
 
-## Лицензия
+## License
 
-Исходный код проекта распространяется по **GNU General Public License v2
-(GPL-2.0)**; полный текст — в файле `LICENSE`.
+The project's source code is licensed under the **GNU General Public License
+v2 (GPL-2.0)**. The full license text is in `LICENSE`.
 
-Входящие в репозиторий бинарные firmware-файлы Realtek сохраняют свою
-исходную лицензию — см. `licenses/Realtek-firmware.txt`. OpenWrt и сторонние
-пакеты, загружаемые при сборке, распространяются по их собственным лицензиям.
+The Realtek binary firmware files included in this repository retain their
+original license; see `licenses/Realtek-firmware.txt`. OpenWrt and third-party
+packages downloaded during the build are distributed under their own licenses.

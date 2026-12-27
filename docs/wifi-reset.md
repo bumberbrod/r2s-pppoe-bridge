@@ -1,308 +1,310 @@
-# WiFi-AP управления и сброс на дефолт флешкой (карта S4)
+# Management WiFi AP and Factory Reset via USB Flash Drive (work item S4)
 
-Два независимых механизма «без консоли»:
-1. **WiFi-AP** — воткнутый в порт USB-A WiFi-адаптер поднимает открытую
-   точку доступа управления (второй вход в LuCI/SSH рядом с USB-гаджетом);
-2. **Сброс на дефолт** — USB-флешка с файлом `FACTORY_RESET` в корне
-   возвращает устройство к заводской конфигурации и перезагружает его.
+**English** | [Русский](ru/wifi-reset.md) | [简体中文](zh-CN/wifi-reset.md)
 
-Обе фичи — про управление; клиентский PPPoE-сегмент (карты S2/S6) они не
-затрагивают.
+Two independent mechanisms that work “without a console”:
+1. **WiFi AP** — a WiFi adapter plugged into the USB-A port brings up an open
+   management access point (a second way into LuCI/SSH alongside the USB gadget);
+2. **Factory reset** — a USB flash drive with a `FACTORY_RESET` file in its root
+   returns the device to its factory configuration and reboots it.
+
+Both features concern management; they do not affect the client PPPoE segment
+(work items S2/S6).
 
 ---
 
-## 1. WiFi-AP в сегменте управления
+## 1. WiFi AP in the Management Segment
 
-### 1.1. Поведение
+### 1.1. Behavior
 
-| Событие | Что делает устройство |
+| Event | What the device does |
 |---|---|
-| Втыкание WiFi-адаптера в USB-A | uevent `ieee80211` (`ACTION=add`) → точки входа `/etc/hotplug.d/ieee80211/99-pppoe-bridge-ap`: секция радио в `/etc/config/wireless` + секция точки доступа + `wifi up <радио>` — **без вмешательства оператора** |
-| Адаптер был вставлен до включения | то же, но событие приходит при загрузке: procd повторяет uevent'ы уже подключённых устройств (coldplug) после перехода на основной rootfs |
-| Повторный uevent / `wifi up` вручную | ничего не меняется: секции ключуются по адаптеру (`path`/`phy`/`macaddr`), повторный вызов идемпотентен |
-| Извлечение адаптера | uevent `ieee80211` (`ACTION=remove`) → радио гасится (`wifi down <радио>`), наша точка доступа выключается (`disabled 1`), реестр «phy → радио» снимается, зомби hostapd, если он пережил адаптер, останавливается по точному pid (карта S17, §1.5) |
-| Повторная вставка | `ACTION=add` → секция радио и точка доступа находятся по привязке (`path`), точка снова включается и радио поднимается (`wifi up`); второй секции не появляется — даже если ядро выдало другое имя `phy` (§1.5) |
-| Другой адаптер (другой порт/модель) | появляется своя секция радио и своя точка доступа; старые секции остаются недействующими (адаптера нет) |
-| `ACTION=change` | конфигурация не меняется: событие приходит и на смену канала/шума соседей, а подъём делает netifd |
+| A WiFi adapter is plugged into USB-A | uevent `ieee80211` (`ACTION=add`) → entry point `/etc/hotplug.d/ieee80211/99-pppoe-bridge-ap`: radio section in `/etc/config/wireless` + access point section + `wifi up <radio>` — **without operator intervention** |
+| The adapter was inserted before power-on | the same, but the event arrives during boot: procd replays uevents for already connected devices (coldplug) after switching to the main rootfs |
+| Repeated uevent / manual `wifi up` | nothing changes: sections are keyed by adapter (`path`/`phy`/`macaddr`), and a repeated call is idempotent |
+| Adapter removal | uevent `ieee80211` (`ACTION=remove`) → the radio is shut down (`wifi down <radio>`), our access point is disabled (`disabled 1`), the “phy → radio” registry entry is removed, and any zombie hostapd that outlived the adapter is stopped by exact pid (work item S17, §1.5) |
+| Reinsertion | `ACTION=add` → the radio section and access point are found by their binding (`path`), the AP is enabled again, and the radio is brought up (`wifi up`); no second section appears — even if the kernel assigned a different `phy` name (§1.5) |
+| Another adapter (different port/model) | its own radio section and access point appear; old sections remain inactive (the adapter is absent) |
+| `ACTION=change` | the configuration is unchanged: this event also arrives for channel/neighbor noise changes, and netifd handles bringing the interface up |
 
-Что получает клиент точки доступа:
+What an access point client receives:
 
-* адрес из **того же пула управления**, что и USB-гаджет: `10.67.0.2–10.67.0.50`
-  (dnsmasq-инстанс `mgmt` на мосту `br-mgmt`, карта S1); шлюз и DNS — `10.67.0.1`;
-* доступ к LuCI (`http://10.67.0.1/`, `https://…`) и SSH (`ssh root@10.67.0.1`);
-* **и ничего больше**: зона firewall `mgmt` разрешает вход только 22/80/443 и
-  DHCP, `forward` — REJECT. WiFi-клиент не маршрутизируется наружу и не попадает
-  в клиентский сегмент (там клиенты ходят в сеть провайдера с публичными IP,
-  карта S2 — WiFi-у туда хода нет).
+* an address from **the same management pool** as the USB gadget: `10.67.0.2–10.67.0.50`
+  (the `mgmt` dnsmasq instance on the `br-mgmt` bridge, work item S1); gateway and DNS — `10.67.0.1`;
+* access to LuCI (`http://10.67.0.1/`, `https://…`) and SSH (`ssh root@10.67.0.1`);
+* **and nothing else**: the `mgmt` firewall zone permits inbound only on 22/80/443 and
+  DHCP, with `forward` — REJECT. A WiFi client is not routed outside and cannot reach
+  the client segment (where clients access the provider network with public IPs,
+  work item S2 — WiFi has no path there).
 
-Точка доступа **открытая** (`encryption none`) — так в ТЗ: управление
-поднимается без предварительной настройки. SSID — `PPPoEBridge<MAC адаптера без
-двоеточий>`, например для `aa:bb:cc:dd:ee:ff` это `PPPoEBridgeaabbccddeeff`:
-по имени видно, какой именно адаптер поднял точку (при двух адаптерах — две
-точки с разными именами).
+The access point is **open** (`encryption none`) — this is required by the specification:
+management comes up without prior configuration. The SSID is `PPPoEBridge<adapter MAC without
+colons>`; for example, for `aa:bb:cc:dd:ee:ff` it is `PPPoEBridgeaabbccddeeff`:
+the name shows exactly which adapter brought up the AP (with two adapters, there are two
+APs with different names).
 
-> Безопасность. SSID открыт, поэтому доступ к управлению получает любой в
-> радиусе действия, кто его видит. Пароль `root` по умолчанию пуст — задайте
-> его (`passwd`) до эксплуатации. Если WiFi-управление не нужно — просто не
-> втыкайте адаптер (точка не поднимается) или выньте его. Сегмент управления
-> изолирован от WAN и от клиентского сегмента — это не транзитный WiFi.
+> Security. The SSID is open, so anyone within radio range who sees it can access
+> management. The default `root` password is empty — set it
+> (`passwd`) before deployment. If WiFi management is not needed, simply do not
+> plug in the adapter (the AP will not come up) or remove it. The management segment
+> is isolated from WAN and from the client segment — this is not a transit WiFi network.
 
-### 1.2. Что создаётся в `/etc/config/wireless`
+### 1.2. What Is Created in `/etc/config/wireless`
 
-Секции генерируются при появлении адаптера (в образе `/etc/config/wireless`
-нет). Пример для адаптера `phy0` на порту `…/usb2/2-1/2-1:1.0`:
+Sections are generated when an adapter appears (there is no `/etc/config/wireless`
+in the image). Example for a `phy0` adapter on port `…/usb2/2-1/2-1:1.0`:
 
 ```
 config wifi-device 'radio0'
 	option type 'mac80211'
-	option path 'platform/ff600000.usb/usb2/2-1/2-1:1.0'   # привязка к USB-порту
+	option path 'platform/ff600000.usb/usb2/2-1/2-1:1.0'   # binding to the USB port
 	option band '2g'
 	option channel '11'
 	option htmode 'HT20'
 
-config wifi-iface 'radio0_pbap'          # наша точка доступа (карта S4)
+config wifi-iface 'radio0_pbap'          # our access point (work item S4)
 	option device 'radio0'
 	option mode 'ap'
-	option network 'mgmt'                # → br-mgmt, пул 10.67.0.2–50
+	option network 'mgmt'                # → br-mgmt, pool 10.67.0.2–50
 	option ssid 'PPPoEBridgeaabbccddeeff'
 	option encryption 'none'
 	option disabled '0'
 
-config wifi-iface 'default_radio0'       # штатная секция wifi-scripts
+config wifi-iface 'default_radio0'       # standard wifi-scripts section
 	option device 'radio0'
-	option network 'lan'                 # клиентский сегмент — недопустимо
-	option disabled '1'                  # принудительно погашена нашим скриптом
+	option network 'lan'                 # client segment — not allowed
+	option disabled '1'                  # forcibly disabled by our script
 ```
 
-Как скрипт выбирает секцию радио: по опциям `path` (стабилен — путь USB-порта),
-`phy` (имя из `/etc/board.json`) или `macaddr`; если секции нет — сначала
-вызывается штатная детекция `/sbin/wifi config` (она заполняет `band`/`channel`/
-`htmode` по данным nl80211), и только если и она не сработала — создаётся
-минимальная своя секция (`band` — по возможностям адаптера, `channel auto`).
-**Второй секции радио на тот же адаптер не создаётся никогда** — иначе netifd
-поднял бы два hostapd на одном phy.
+How the script selects the radio section: by the `path` options (stable — the USB port path),
+`phy` (name from `/etc/board.json`), or `macaddr`; if there is no section, the standard
+`/sbin/wifi config` detection is invoked first (it populates `band`/`channel`/
+`htmode` from nl80211 data), and only if that also fails is a
+minimal custom section created (`band` based on adapter capabilities, `channel auto`).
+**A second radio section is never created for the same adapter** — otherwise netifd
+would start two hostapd instances on one phy.
 
-### 1.3. Поддерживаемые WiFi-чипы
+### 1.3. Supported WiFi Chips
 
-В образе — драйверы, прошивки и hostapd для трёх распространённых USB-семейств
-(оценка размера — landscape п.6; база `cfg80211`+`mac80211`, `iw`,
-`wireless-regdb` и `wifi-scripts` приходят зависимостями):
+The image contains drivers, firmware, and hostapd for three common USB families
+(size estimate — landscape item 6; the `cfg80211`+`mac80211` base, `iw`,
+`wireless-regdb`, and `wifi-scripts` are pulled in as dependencies):
 
-| Пакет | Чипы | Прошивка | Диапазон |
+| Package | Chips | Firmware | Band |
 |---|---|---|---|
-| `kmod-mt7601u` | MediaTek MT7601U (Ralink) | `mt7601u-firmware` | 2.4 ГГц |
-| `kmod-rtl8xxxu` | RealTek RTL8188CU/RU, RTL8191CU, RTL8192CU (прошивка в драйвере), RTL8188EU, RTL8192EU | `rtl8188eu-firmware`, `rtl8192eu-firmware` | 2.4 ГГц |
-| `kmod-ath9k-htc` | Atheros AR9271, AR7010 | `ath9k-htc-firmware` | 2.4 ГГц |
+| `kmod-mt7601u` | MediaTek MT7601U (Ralink) | `mt7601u-firmware` | 2.4 GHz |
+| `kmod-rtl8xxxu` | RealTek RTL8188CU/RU, RTL8191CU, RTL8192CU (firmware in the driver), RTL8188EU, RTL8192EU | `rtl8188eu-firmware`, `rtl8192eu-firmware` | 2.4 GHz |
+| `kmod-ath9k-htc` | Atheros AR9271, AR7010 | `ath9k-htc-firmware` | 2.4 GHz |
 | `wpad-mini` | — (hostapd/wpa_supplicant) | — | — |
 
-Другие семейства **не включены** (можно добавить своим пакетом — скрипт
-автоподъёма от драйвера не зависит, ему нужен лишь phy в
-`/sys/class/ieee80211`): `kmod-rt2800-usb` (RT5370 и др.),
-`kmod-mt76x0u`/`mt76x2u`/`mt7921u` (5 ГГц, mt7921u — Wi-Fi 6),
-`kmod-rtl8812au-ct` (двухдиапазонные 802.11ac). D-Link/Atheros-адаптеры на
-`carl9170` тоже не включены.
+Other families are **not included** (they can be added with a custom package — the automatic
+AP bring-up script does not depend on the driver; it only needs a phy in
+`/sys/class/ieee80211`): `kmod-rt2800-usb` (RT5370 etc.),
+`kmod-mt76x0u`/`mt76x2u`/`mt7921u` (5 GHz, mt7921u — Wi-Fi 6),
+`kmod-rtl8812au-ct` (dual-band 802.11ac). D-Link/Atheros adapters based on
+`carl9170` are also not included.
 
-`kmod-usb2` (EHCI) в образ намеренно не ставится: у RK3328 нет EHCI-контроллера
-— порт USB-A обслуживает USB3-хост (`dwc3`/`xhci`), а поддержка USB2 встроена в
-ядро таргета (`target/linux/rockchip/armv8/config-6.12`: `USB_EHCI_HCD=y`,
+`kmod-usb2` (EHCI) is deliberately not installed in the image: the RK3328 has no EHCI controller
+— the USB-A port is served by the USB3 host (`dwc3`/`xhci`), and USB2 support is built into
+the target kernel (`target/linux/rockchip/armv8/config-6.12`: `USB_EHCI_HCD=y`,
 `USB_XHCI_HCD=y`, `USB_DWC3_HOST=y`).
 
-### 1.4. Как проверить (на устройстве)
+### 1.4. How to Check (on the Device)
 
 ```sh
-# 1) адаптер виден ядру: phy появился
+# 1) the adapter is visible to the kernel: a phy has appeared
 ls /sys/class/ieee80211/            # phy0 … ; MAC: cat /sys/class/ieee80211/phy0/macaddress
-iw dev                              # интерфейс точки доступа (wlan0…), SSID
+iw dev                              # access point interface (wlan0…), SSID
 
-# 2) автоподъём отработал
+# 2) automatic bring-up worked
 logread | grep wifi-ap              # «точка доступа «PPPoEBridge…» включена — радио radio0, …»
-uci show wireless                   # секции радио + секция <радио>_pbap (network mgmt, encryption none)
+uci show wireless                   # radio sections + <radio>_pbap section (network mgmt, encryption none)
 
-# 3) радио действительно поднято
+# 3) the radio is actually up
 ubus call network.wireless status   # up: true, ifname, ssid
 iw dev wlan0 info                   # type AP, ssid PPPoEBridge…
 
-# 4) клиент попал в пул управления
-#    (подключиться с телефона/ноутбука и на устройстве:)
-cat /tmp/dhcp.leases                # выдача 10.67.0.2–10.67.0.50
-ip -4 addr show br-mgmt             # 10.67.0.1/24, в списке портов — wlan0
+# 4) the client landed in the management pool
+#    (connect from a phone/laptop and, on the device:)
+cat /tmp/dhcp.leases                # assignment from 10.67.0.2–10.67.0.50
+ip -4 addr show br-mgmt             # 10.67.0.1/24, with wlan0 in the port list
 ```
 
-Почему WiFi-клиент вообще оказывается в мосту: секция точки доступа указывает
-`network 'mgmt'`, а netifd для каждого интерфейса сети добавляет беспроводное
-устройство портом в мост этой сети (в wifi-scripts это
-`wireless-device.uc → netifd.interface_handle_link({name: net, ifname: dev})`,
-для `mgmt` это `br-mgmt` с адресом 10.67.0.1/24 из S1). Тот же мост обслуживает
-единственный dnsmasq-инстанс `mgmt` с пулом `10.67.0.2–10.67.0.50`, поэтому
-отдельного DHCP-диапазона под WiFi не заводится; на хосте это проверяется
-согласованностью конфигураций (тест W8), сама выдача адреса клиенту по WiFi —
-в живой приёмке (карта S5).
+Why a WiFi client ends up in the bridge at all: the access point section specifies
+`network 'mgmt'`, and for each network interface netifd adds the wireless
+device as a port to that network's bridge (in wifi-scripts this is
+`wireless-device.uc → netifd.interface_handle_link({name: net, ifname: dev})`;
+for `mgmt` this is `br-mgmt` with address 10.67.0.1/24 from S1). The same bridge is served by
+the single `mgmt` dnsmasq instance with pool `10.67.0.2–10.67.0.50`, so
+no separate DHCP range is created for WiFi; host checks verify
+configuration consistency (test W8), while actual address assignment to a WiFi client is checked during
+on-device acceptance (work item S5).
 
-Автоматически (без железа) то же поведение проверяет
-`tests/wifi-reset-test.sh` (моки uevent'ов `ieee80211` и `block`, 155 проверок).
+Automatically (without hardware), the same behavior is checked by
+`tests/wifi-reset-test.sh` (mocked `ieee80211` and `block` uevents, 155 checks).
 
-### 1.5. Выдёргивание и повторная вставка (карта S17)
+### 1.5. Removal and Reinsertion (work item S17)
 
-Выдёргивание адаптера — штатная операция, но она требует уборки: если оставить
-нашу точку доступа включённой, netifd будет пытаться поднять AP на исчезнувшем
-адаптере, а hostapd, переживший свой интерфейс, займёт ctrl-сокет и помешает
-следующей вставке.
+Removing an adapter is a routine operation, but it requires cleanup: if our
+access point is left enabled, netifd will try to bring up the AP on the disappeared
+adapter, and hostapd, having outlived its interface, will occupy the ctrl socket and interfere with
+the next insertion.
 
-Что делает `ACTION=remove` (`pb_ap_down` в `/usr/lib/pppoe-bridge/wifi-ap.sh`):
+What `ACTION=remove` does (`pb_ap_down` in `/usr/lib/pppoe-bridge/wifi-ap.sh`):
 
-1. находит радиосекцию: по реестру `/tmp/pppoe-bridge/ap.<phy>` (запись
-   создаётся на `add`), а если реестра нет — по `option phy` радиосекции;
-   если имя `phy` успело достаться ДРУГОМУ адаптеру (событие remove опоздало),
-   MAC в реестре не совпадёт с текущим — уборка старого не выполняется, AP
-   нового адаптера не гасится;
-2. `wifi down <радио>` — штатное гашение: netifd останавливает hostapd;
-3. выключает НАШУ секцию точки доступа (`<радио>_pbap`, `disabled 1`) — на
-   исчезнувшем адаптере она больше не поднимается; секции оператора не трогаются;
-4. добивает зомби hostapd: ищет процессы по пути конфигурации ИМЕННО этого phy
-   (`/var/run/hostapd-<phy>.conf`; см. `mac80211.sh` в wifi-scripts) в `/proc`,
-   ждёт `PB_AP_HOSTAPD_GRACE` секунд самостоятельного выхода, затем шлёт TERM и
-   (после `PB_AP_HOSTAPD_KILL_GRACE`) KILL по **точным** pid. Массовый kill по
-   подстроке cmdline запрещён (инцидент 27.09.2026 с боевым сервисом);
-5. снимает реестр для этого phy.
+1. finds the radio section: from the `/tmp/pppoe-bridge/ap.<phy>` registry (the entry
+   is created on `add`), or, if the registry is absent, by the radio section's `option phy`;
+   if the `phy` name has already been assigned to ANOTHER adapter (the remove event arrived late),
+   the MAC in the registry will not match the current one — cleanup of the old adapter is not performed, and the new adapter's AP
+   is not shut down;
+2. `wifi down <radio>` — standard shutdown: netifd stops hostapd;
+3. disables OUR access point section (`<radio>_pbap`, `disabled 1`) — it
+   no longer comes up on the disappeared adapter; operator sections are not touched;
+4. kills any zombie hostapd: searches `/proc` for processes by the configuration path of THIS EXACT phy
+   (`/var/run/hostapd-<phy>.conf`; see `mac80211.sh` in wifi-scripts),
+   waits `PB_AP_HOSTAPD_GRACE` seconds for it to exit by itself, then sends TERM and
+   (after `PB_AP_HOSTAPD_KILL_GRACE`) KILL to the **exact** pids. Mass killing by
+   cmdline substring is prohibited (the 27.09.2026 incident involving a production service);
+5. removes the registry entry for this phy.
 
-Повторная вставка (`ACTION=add`) находит секцию радио по `path` USB-порта,
-включает нашу точку доступа и поднимает радио (`wifi up`). Имя `phy`, которое
-ядро может выдать другое (`phy0` → `phy1`), роли не играет: привязка секции —
-путь порта. Если адаптер вставлен в ДРУГОЙ порт, появляется своя секция радио:
-это другой адаптер по привязке, и плодить точку на том же phy нельзя.
+Reinsertion (`ACTION=add`) finds the radio section by the USB port `path`,
+enables our access point, and brings up the radio (`wifi up`). The `phy` name,
+which the kernel may assign differently (`phy0` → `phy1`), does not matter: the section binding is
+the port path. If the adapter is inserted into a DIFFERENT port, its own radio section appears:
+this is a different adapter for binding purposes, and an AP must not be duplicated on the same phy.
 
-Реестр «phy → радио» живёт в tmpfs: после перезагрузки его нет, но coldplug
-снова присылает `add` для вставленного адаптера и запись восстанавливается.
-Если же `remove` пришёл без записи (например, профиль поднят вручную), работает
-резервный поиск по `option phy`; не нашлось ничего — движок пишет «гасить
-нечего» и ничего не трогает.
+The “phy → radio” registry resides in tmpfs: it is absent after a reboot, but coldplug
+sends `add` again for the inserted adapter and the entry is restored.
+If `remove` arrives without an entry (for example, the profile was brought up manually),
+fallback lookup by `option phy` is used; if nothing is found, the engine writes “nothing
+to shut down” and touches nothing.
 
-Что проверено без железа (`tests/wifi-reset-test.sh` W9–W12): `wifi down`,
-выключение нашей секции, снятие реестра, остановка зомби hostapd по точному
-pid (в фикстуре — реальный процесс с cmdline hostapd), повторная вставка под
-другим именем phy (та же секция радио, `wifi up`, дублей нет), remove без
-реестра (поиск по `option phy`) и remove незнакомого phy (ничего не гасим).
-Настоящий hostapd на железе должен проверяться живой приёмкой: сценарий
-«воткнуть → выдернуть → воткнуть» и `ps w | grep hostapd` (зомби быть не
-должно).
+What has been verified without hardware (`tests/wifi-reset-test.sh` W9–W12): `wifi down`,
+disabling our section, registry removal, stopping zombie hostapd by exact
+pid (the fixture uses a real process with a hostapd cmdline), reinsertion under
+a different phy name (same radio section, `wifi up`, no duplicates), remove without
+a registry entry (lookup by `option phy`), and remove for an unknown phy (nothing is shut down).
+Real hostapd on hardware must be checked by on-device acceptance: the
+“insert → remove → insert” scenario and `ps w | grep hostapd` (there must be no
+zombie).
 
-### 1.6. Границы
+### 1.6. Boundaries
 
-* Диапазон и каналы — какие умеет адаптер; при `channel auto` hostapd выбирает
-  канал сам (ACS), при неподдержке драйвером — первый свободный.
-* Один адаптер = одна точка доступа (сеть `mgmt`). Несколько адаптеров — по точке
-  на каждый; отдельных сетей/пулов не заводится.
-* Открытая точка доступа + канал соседних сетей 2.4 ГГц в многоквартирном доме —
-  ожидаемое снижение скорости; WiFi здесь только для управления.
-* Регион/мощность — `wireless-regdb` в образе; страна в конфиге радио не
-  задаётся (для открытой точки управления не критично).
+* Bands and channels — whatever the adapter supports; with `channel auto`, hostapd selects
+  the channel itself (ACS), or the first available channel if the driver does not support ACS.
+* One adapter = one access point (the `mgmt` network). Multiple adapters — one AP
+  each; no separate networks/pools are created.
+* An open access point plus the 2.4 GHz channel of neighboring networks in an apartment building —
+  an expected reduction in speed; WiFi here is only for management.
+* Region/power — `wireless-regdb` in the image; the country is not set in the radio
+  configuration (not critical for an open management AP).
 
 ---
 
-## 2. Сброс на дефолт USB-флешкой
+## 2. Factory Reset via USB Flash Drive
 
-### 2.1. Поведение
+### 2.1. Behavior
 
-| Событие | Что делает устройство |
+| Event | What the device does |
 |---|---|
-| Втыкание USB-флешки, в корне которой есть файл `FACTORY_RESET` | Монтирует носитель **только для чтения** (`mount -o ro`), проверяет файл → `firstboot -y` (стирание overlay = заводская конфигурация) → `reboot` |
-| То же, но файла нет | Ничего: монтирование ro, проверка, размонтирование. Носитель не изменяется |
-| Носитель уже смонтирован (включённая запись `/etc/config/fstab`: штатный `10-mount` отрабатывает раньше нашего `99-factory-reset`) | Своего монтирования не делаем — второй `mount` того же суперблока дал бы `EBUSY` (ro против rw). Файл-триггер читается в **существующей** точке, чужая точка не размонтируется (носитель снова только читается) |
-| Раздел внутренней SD-карты (`mmcblk*`) с таким файлом | Не трогаем: срабатывают только **USB**-носители |
-| Флешка была вставлена до включения | Событие `block` может опередить появление `/dev`-узла — поэтому тот же скан повторяется при загрузке (`/etc/init.d/factoryreset-usb`, `START=99`) |
-| Сброс уже запущен | Повторные события (второй раздел, повторная вставка) отсекаются маркером в `/tmp` |
-| `firstboot` завершился ошибкой | Перезагрузки нет (иначе устройство ушло бы в ребут без сброса), маркер снят — вставка носителя снова попробует сбросить |
+| A USB flash drive with a `FACTORY_RESET` file in its root is inserted | Mounts the medium **read-only** (`mount -o ro`), checks the file → `firstboot -y` (erasing the overlay = factory configuration) → `reboot` |
+| The same, but the file is absent | Nothing: ro mount, check, unmount. The medium is not modified |
+| The medium is already mounted (an enabled `/etc/config/fstab` entry: the standard `10-mount` runs before our `99-factory-reset`) | We do not mount it ourselves — a second `mount` of the same superblock would return `EBUSY` (ro versus rw). The trigger file is read at the **existing** mount point, and someone else's mount point is not unmounted (the medium is still only read) |
+| An internal SD card partition (`mmcblk*`) with such a file | Ignored: only **USB** media trigger a reset |
+| The flash drive was inserted before power-on | The `block` event may precede the appearance of the `/dev` node — so the same scan is repeated at boot (`/etc/init.d/factoryreset-usb`, `START=99`) |
+| A reset is already running | Repeated events (a second partition, reinsertion) are rejected by a marker in `/tmp` |
+| `firstboot` failed | No reboot (otherwise the device would reboot without being reset), and the marker is removed — inserting the medium again will retry the reset |
 
-Триггер — **ровно файл `FACTORY_RESET` в корне** носителя (регистр важен).
-Носитель при проверке монтируется только для чтения и никогда не изменяется:
-файл не переименовывается и не удаляется.
+The trigger is **exactly the `FACTORY_RESET` file in the root** of the medium (case-sensitive).
+During the check, the medium is mounted read-only and is never modified:
+the file is neither renamed nor deleted.
 
-> **Флешку после сброса надо вынуть.** Пока носитель с файлом `FACTORY_RESET`
-> вставлен, устройство сбрасывается при **каждой** загрузке: после перезагрузки
-> overlay снова дефолтный, а файл на носителе остался. Это осознанный выбор —
-> «сброс читает носитель, но не пишет в него».
+> **The flash drive must be removed after the reset.** While a medium containing the `FACTORY_RESET`
+> file is inserted, the device resets on **every** boot: after rebooting,
+> the overlay is at defaults again, while the file remains on the medium. This is a deliberate choice —
+> “the reset reads the medium but does not write to it”.
 
-Что стирается: весь overlay — то есть **вся** накопленная конфигурация
-(`/etc/config/*`: сессии PPPoE, привязки MAC, пароль root, ключи SSH, настройки
-WiFi). Возвращается состояние «как после первой прошивки».
+What is erased: the entire overlay — that is, **all** accumulated configuration
+(`/etc/config/*`: PPPoE sessions, MAC bindings, root password, SSH keys,
+WiFi settings). The device returns to the state “as after the initial flashing”.
 
-### 2.2. Носитель: как подготовить
+### 2.2. Medium: How to Prepare It
 
 ```sh
-# на ПК: файловая система, понятная ядру образа (kmod-fs-vfat в образе; ext4 — в ядре)
-mkfs.vfat /dev/sdX1                 # или mkfs.ext4, mkfs.exfat — см. границы
+# on the PC: a filesystem understood by the image kernel (kmod-fs-vfat in the image; ext4 in the kernel)
+mkfs.vfat /dev/sdX1                 # or mkfs.ext4, mkfs.exfat — see boundaries
 mount /dev/sdX1 /mnt && touch /mnt/FACTORY_RESET && sync && umount /mnt
 ```
 
-### 2.3. Как проверить (на устройстве)
+### 2.3. How to Check (on the Device)
 
 ```sh
-# сухой отчёт: что видно, БЕЗ сброса
+# dry-run report: what is visible, WITHOUT resetting
 /etc/init.d/factoryreset-usb status
 #   сброс не запускался (маркера /tmp/.factoryreset-usb.done нет)
 #   sda1: найден FACTORY_RESET — при вставке или загрузке устройство сбросится в дефолт
 
-# журнал
+# log
 logread | grep factoryreset-usb
 
-# руками (то же, что делает скрипт; носитель монтируем ro):
+# manually (the same operations as the script; mount the medium ro):
 mkdir -p /tmp/fr && mount -o ro /dev/sda1 /tmp/fr && ls /tmp/fr; umount /tmp/fr
 ```
 
-Автоматически (без железа): `tests/wifi-reset-test.sh` — мок-прогон uevent'ов
-`block`: порядок `mount -o ro` → `firstboot -y` → `reboot`, носитель без файла,
-не-USB раздел, повторное событие, ошибка `firstboot`.
+Automatically (without hardware): `tests/wifi-reset-test.sh` — a mocked run of
+`block` uevents: the order `mount -o ro` → `firstboot -y` → `reboot`, a medium without the file,
+a non-USB partition, a repeated event, and a `firstboot` failure.
 
-### 2.4. Границы и риски
+### 2.4. Boundaries and Risks
 
-* Монтируется то, что умеет ядро образа: `vfat` (`kmod-fs-vfat` в образе), `ext4`
-  (встроен в ядро таргета). `exfat`/`ntfs`/`f2fs` — только если добавить
-  соответствующие kmod-пакеты в `build/config.seed`.
-* Если носитель уже смонтирован кем-то другим (оператор включил его запись в
-  `/etc/config/fstab` — `auto_mount '1'` по умолчанию, штатный `10-mount`
-  отрабатывает раньше нашего `99-factory-reset`), сброс всё равно срабатывает:
-  своего `mount` мы не делаем (он дал бы `EBUSY` на конфликте ro/rw одного
-  суперблока), файл `FACTORY_RESET` проверяется в уже существующей точке
-  монтирования, и чужая точка **не** размонтируется — она не наша зона.
-* Таблица разделов не обязательна (сработает и «superfloppy» с FAT), но у
-  носителя с несколькими разделами сработает первый, где найден файл.
-* Сброс необратим и срабатывает «по факту вставки» — флешку с этим файлом нельзя
-  держать рядом с устройством «на всякий случай».
-* `firstboot -y` стирает overlay, **не** трогая squashfs (rootfs read-only) и
-  внутреннюю SD-карту: сама прошивка и настройки железа сохраняются.
-* Устройство перезагружается — управление (LuCI/SSH) пропадёт на время загрузки;
-  сессии PPPoE клиентов тоже.
+* The kernel of the image mounts what it supports: `vfat` (`kmod-fs-vfat` in the image), `ext4`
+  (built into the target kernel). `exfat`/`ntfs`/`f2fs` — only if the
+  corresponding kmod packages are added to `build/config.seed`.
+* If the medium is already mounted by someone else (the operator enabled its entry in
+  `/etc/config/fstab` — `auto_mount '1'` by default, and the standard `10-mount`
+  runs before our `99-factory-reset`), the reset still triggers:
+  we do not perform our own `mount` (it would return `EBUSY` on an ro/rw conflict for the same
+  superblock), `FACTORY_RESET` is checked at the existing mount
+  point, and someone else's mount point is **not** unmounted — it is outside our scope.
+* A partition table is not required (a “superfloppy” with FAT also works), but on
+  a medium with multiple partitions, the first partition where the file is found triggers the reset.
+* The reset is irreversible and triggers “upon insertion” — a flash drive containing this file must not
+  be kept near the device “just in case”.
+* `firstboot -y` erases the overlay **without** touching squashfs (read-only root filesystem) or
+  the internal SD card: the firmware itself and hardware settings are preserved.
+* The device reboots — management (LuCI/SSH) will be unavailable during boot;
+  client PPPoE sessions will also be unavailable.
 
 ---
 
-## 3. Пакеты и файлы в образе (карта S4)
+## 3. Packages and Files in the Image (work item S4)
 
-Состав пакетов — `build/config.seed`, обязательные символы проверяет
-`build/build.sh`, наличие в образе — `build/verify_image.sh` (шаг 4) и manifest.
+The package list is in `build/config.seed`; required symbols are checked by
+`build/build.sh`, and presence in the image by `build/verify_image.sh` (step 4) and the manifest.
 
-| Файл (overlay) | Назначение |
+| File (overlay) | Purpose |
 |---|---|
-| `etc/hotplug.d/ieee80211/99-pppoe-bridge-ap` | событие появления WiFi-адаптера |
-| `usr/lib/pppoe-bridge/wifi-ap.sh` | логика автоподъёма точки доступа (одна на hotplug и тесты) |
-| `etc/hotplug.d/block/99-factory-reset` | событие появления USB-носителя |
-| `etc/init.d/factoryreset-usb` | скан при загрузке (START=99) + `status` (сухой отчёт) |
-| `usr/lib/pppoe-bridge/factory-reset.sh` | логика сброса (одна на hotplug, init.d и тесты) |
+| `etc/hotplug.d/ieee80211/99-pppoe-bridge-ap` | WiFi adapter arrival event |
+| `usr/lib/pppoe-bridge/wifi-ap.sh` | automatic access point bring-up logic (shared by hotplug and tests) |
+| `etc/hotplug.d/block/99-factory-reset` | USB medium arrival event |
+| `etc/init.d/factoryreset-usb` | boot-time scan (START=99) + `status` (dry-run report) |
+| `usr/lib/pppoe-bridge/factory-reset.sh` | reset logic (shared by hotplug, init.d, and tests) |
 
-Зависимости среды и штатные инструменты (проверяются `build/verify_image.sh`):
+Environment dependencies and standard tools (checked by `build/verify_image.sh`):
 
-* каталоги подсистем hotplug (`/etc/hotplug.d/ieee80211`, `/etc/hotplug.d/block`)
-  создаёт наш собственный overlay — файлы `99-pppoe-bridge-ap` и
-  `99-factory-reset` лежат в этих каталогах. procd вызывает скрипты подсистемы
-  по generic-правилу «каталог существует» (`isdir` в
-  `package/system/procd/files/hotplug.json`), поэтому каталог с нашим скриптом —
-  уже достаточное условие: пакеты для этого не нужны;
-* от `wifi-scripts` (тянется `kmod-cfg80211`) нужны `/sbin/wifi` (детекция радио
-  и подъём интерфейсов) и штатный `10-wifi-detect` — он создаёт секции
-  `wifi-device`/`wifi-iface` при появлении адаптера;
-* от `block-mount` нужны `/sbin/block`, штатное авто-монтирование по
-  `/etc/config/fstab` (его `10-mount` отрабатывает раньше нашего
-  `99-factory-reset` — см. §2.4) и конфиг fstab оператору.
+* the hotplug subsystem directories (`/etc/hotplug.d/ieee80211`, `/etc/hotplug.d/block`)
+  are created by our own overlay — the `99-pppoe-bridge-ap` and
+  `99-factory-reset` files reside in these directories. procd invokes subsystem scripts
+  under the generic “directory exists” rule (`isdir` in
+  `package/system/procd/files/hotplug.json`), so a directory containing our script is
+  already a sufficient condition: no packages are needed for this;
+* `wifi-scripts` (pulled in by `kmod-cfg80211`) provides `/sbin/wifi` (radio detection
+  and interface bring-up) and the standard `10-wifi-detect` — it creates
+  `wifi-device`/`wifi-iface` sections when an adapter appears;
+* `block-mount` provides `/sbin/block`, standard automatic mounting via
+  `/etc/config/fstab` (its `10-mount` runs before our
+  `99-factory-reset` — see §2.4), and the fstab configuration for the operator.
 
-Тесты: `tests/wifi-reset-test.sh` (хостовые моки, 155 проверок) —
-`sh -n` + `busybox ash -n` + shellcheck чистые. Живая проверка на железе (реальный
-адаптер, реальная флешка) — в приёмке образа (карта S5, docs/acceptance.md).
+Tests: `tests/wifi-reset-test.sh` (host mocks, 155 checks) —
+`sh -n` + `busybox ash -n` + shellcheck are clean. The on-device hardware check (real
+adapter, real flash drive) is part of image acceptance (work item S5, docs/acceptance.md).

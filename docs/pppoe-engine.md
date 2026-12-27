@@ -1,512 +1,525 @@
-# Движок PPPoE→IP/DHCP (карта S2)
+# PPPoE→IP/DHCP Engine (S2 work item)
 
-Клиент за портом LAN получает по DHCP **ровно публичный IP своей PPPoE-сессии**
-и ходит в сеть провайдера этим IP **без NAT**. Устройство — «полумост»: снимает
-публичный адрес с ppp-интерфейса, занимает `<IP/24>.1` на клиентском мосту,
-раздаёт адреса по MAC-привязкам и маршрутизирует трафик клиента по source-IP.
-Использована механика reference-реализации
-`github.com/arcboxlabs/pppoe-half-bridge` (AGPL) — **код свой**, из публикации
-взяты только принципы (см. `docs/research/landscape.md` п.3).
+**English** | [Русский](ru/pppoe-engine.md) | [简体中文](zh-CN/pppoe-engine.md)
 
-Решения по конфигурации — `docs/decisions.md` (2–4 сессии, LAN — коммутатор,
-привязка устройство↔сессия по MAC, mgmt-сегмент только для управления).
+A client behind the LAN port receives **exactly the public IP of its PPPoE session**
+via DHCP and accesses the provider network using that IP **without NAT**. The device is a
+“half-bridge”: it removes the public address from the ppp interface, claims `<IP/24>.1`
+on the client bridge, assigns addresses according to MAC bindings, and routes client
+traffic by source IP. It uses the mechanics of the reference implementation
+`github.com/arcboxlabs/pppoe-half-bridge` (AGPL) — **the code is our own**; only the
+principles were taken from the publication (see `docs/research/landscape.md`, item 3).
 
-Релей PPPoE LAN↔WAN (клиенты за LAN-портом поднимают **свои** сессии с
-оператором) — отдельный механизм на том же `eth0`, карты S6/S9: по умолчанию
-выключен, включённый обслуживает только LAN-инициированные сессии (сторож
-односторонности на порту провайдера) — `docs/pppoe-relay.md`.
+Configuration decisions are in `docs/decisions.md` (2–4 sessions, LAN is a switch,
+device↔session binding by MAC, management segment for management only).
 
-MAC клиента на WAN (карта S10): сессия может подниматься не с MAC порта, а с
-MAC привязанного клиента — через macvlan-интерфейс `pvmacN` поверх `eth0`;
-включается на сессию (`option client_mac_mode '1'`), по умолчанию выключено —
+PPPoE relay between LAN and WAN (clients behind the LAN port establish **their own**
+sessions with the operator) is a separate mechanism on the same `eth0`, work items
+S6/S9: disabled by default; when enabled, it serves only LAN-initiated sessions
+(one-way WAN filter on the provider port) — `docs/pppoe-relay.md`.
+
+Client MAC on WAN (S10 work item): a session can be established not with the port MAC,
+but with the MAC of the bound client — through a macvlan interface `pvmacN` on top of
+`eth0`; enabled per session (`option client_mac_mode '1'`), disabled by default —
 §12.
 
-## 1. Поток данных
+## 1. Data flow
 
 ```
-   провайдер (BRAS)
-        │  N PPPoE-сессий (RFC 2516) на одном физическом порту
+   provider (BRAS)
+        │  N PPPoE sessions (RFC 2516) on one physical port
    ┌────┴───────────────────────────────────────────────┐
    │ eth0 → pppoe-wan1 (IP X1)   pppoe-wan2 (IP X2)     │
-   │        │  addr flush: публичный IP с ppp снят      │
+   │        │  addr flush: public IP removed from ppp   │
    │        │  ip rule from X1/32 → table 101           │
    │        │  ip rule from X2/32 → table 102           │
-   │        │  (в таблице: default dev pppoe-wanN)      │
-   │ br-lan ├── шлюз клиента 1: /30-сосед в блоке       │
-   │  (eth1)│   (в net24 — X1/24.1)                     │
-   │        ├── шлюз клиента 2: /30-сосед в блоке       │
+   │        │  (table contains: default dev pppoe-wanN) │
+   │ br-lan ├── client 1 gateway: /30 neighbor in block │
+   │  (eth1)│   (in net24 — X1/24.1)                    │
+   │        ├── client 2 gateway: /30 neighbor in block │
    └────────┴───────────────────────────────────────────┘
-        │  коммутатор
-     клиент MAC_A (DHCP → X1: маска /30 и шлюз-сосед, DNS провайдера)
-     клиент MAC_B (DHCP → X2: маска /30 и шлюз-сосед, DNS провайдера)
+        │  switch
+     client MAC_A (DHCP → X1: /30 mask and neighbor gateway, provider DNS)
+     client MAC_B (DHCP → X2: /30 mask and neighbor gateway, provider DNS)
 ```
 
-* Пакеты клиента (source X1) уходят в таблицу 101 → `default dev pppoe-wan1`.
-* Обратный трафик приходит на `pppoe-wan1`, но адрес X1 локально **снят** →
-  ядро берёт connected-маршрут клиентской подсети (`X1/30` в net30, `X1.0/24`
-  в net24) → статический ARP → доставка клиенту. NAT нет ни в одну сторону
-  (`masq=0` во всех зонах).
-* Клиент с чужим (не привязанным) MAC ничего не получает: в клиентском сегменте
-  нет динамического пула, есть только статические выдачи по MAC.
+* Client packets (source X1) go to table 101 → `default dev pppoe-wan1`.
+* Return traffic arrives on `pppoe-wan1`, but address X1 has been **removed**
+  locally → the kernel uses the connected route of the client subnet (`X1/30` in
+  net30, `X1.0/24` in net24) → static ARP → delivery to the client. There is no NAT
+  in either direction (`masq=0` in all zones).
+* A client with an unrelated (unbound) MAC receives nothing: the client segment has
+  no dynamic pool, only static assignments by MAC.
 
-## 2. Механика подъёма/опускания сессии
+## 2. Session setup/teardown mechanics
 
-События даёт netifd: `/etc/hotplug.d/iface/99-pppoe-bridge` (переменные
-`ACTION` = ifup|ifdown|ifupdate|free, `INTERFACE` = имя сессии, `DEVICE` =
-`pppoe-<имя>`; адрес и DNS в окружении не передаются — скрипт спрашивает их у
-netifd через `ubus call network.interface.<имя> status` + `jsonfilter`).
+Events are supplied by netifd: `/etc/hotplug.d/iface/99-pppoe-bridge` (variables
+`ACTION` = ifup|ifdown|ifupdate|free, `INTERFACE` = session name, `DEVICE` =
+`pppoe-<name>`; the address and DNS are not passed in the environment — the script
+requests them from netifd through `ubus call network.interface.<name> status` +
+`jsonfilter`).
 
-На `ifup`/`ifupdate` (`pb_session_up`):
+On `ifup`/`ifupdate` (`pb_session_up`):
 
-| # | Действие | Команда |
+| # | Action | Command |
 |---|---|---|
-| 1 | снять публичный IP с ppp (иначе dst=X доставляется локально) | `ip -4 addr flush dev pppoe-wanN` |
-| 2 | занять адрес шлюза клиента на мосту | `ip addr replace <IP/24>.1/24 dev br-lan` |
-| 3 | маршрут сессии в своей таблице | `ip -4 route replace default dev pppoe-wanN table 100+N` |
-| 4 | правило по source-IP клиента | `ip -4 rule del pref 2000+N`; `ip -4 rule add from <IP>/32 table 100+N pref 2000+N` |
-| 5 | состояние сессии (`/tmp/pppoe-bridge/session.<имя>`) | — |
-| 6 | выдачи DHCP клиентского сегмента (+ bounce аренды при смене IP) | файл `…/dnsmasq.clients.d/pppoe-bridge.conf`, перезапуск инстанса |
-| 7 | статический ARP на клиента (клиенты не всегда отвечают на unicast-пробы) | `ip neigh replace <IP> lladdr <MAC> dev br-lan nud permanent` |
-| 8 | MSS-clamp по MTU туннеля | своя таблица `inet pppoe_bridge` (см. п.6) |
-| 9 | асимметричная маршрутизация: loose `rp_filter`, `proxy_arp` | `/proc/sys/net/ipv4/conf/<if>/{rp_filter,proxy_arp}` |
+| 1 | remove the public IP from ppp (otherwise dst=X is delivered locally) | `ip -4 addr flush dev pppoe-wanN` |
+| 2 | claim the client gateway address on the bridge | `ip addr replace <IP/24>.1/24 dev br-lan` |
+| 3 | session route in its own table | `ip -4 route replace default dev pppoe-wanN table 100+N` |
+| 4 | rule for the client source IP | `ip -4 rule del pref 2000+N`; `ip -4 rule add from <IP>/32 table 100+N pref 2000+N` |
+| 5 | session state (`/tmp/pppoe-bridge/session.<name>`) | — |
+| 6 | DHCP assignments for the client segment (+ lease bounce when the IP changes) | file `…/dnsmasq.clients.d/pppoe-bridge.conf`, instance restart |
+| 7 | static ARP for the client (clients do not always reply to unicast probes) | `ip neigh replace <IP> lladdr <MAC> dev br-lan nud permanent` |
+| 8 | MSS clamp according to tunnel MTU | dedicated `inet pppoe_bridge` table (see item 6) |
+| 9 | asymmetric routing: loose `rp_filter`, `proxy_arp` | `/proc/sys/net/ipv4/conf/<if>/{rp_filter,proxy_arp}` |
 
-На `ifdown`/`free` (`pb_session_down`) — обратная чистка: правило снимается по
-приоритету (и повторно по `from`+таблица), маршрут таблицы удаляется, адрес
-`<IP/24>.1` снимается **только если через него не ходит другая живая сессия**
-(жизнь в /24 продолжается адресом устройства соседа — при `ifdown` сессии,
-чей адрес остался никому не нужен, сирота снимается), ARP снимается, выдачи DHCP
-и MSS-clamp пересобираются без этой сессии.
+On `ifdown`/`free` (`pb_session_down`), cleanup is performed in reverse: the rule is
+removed by priority (and again by `from`+table), the table route is deleted, and the
+`<IP/24>.1` address is removed **only if no other active session is using it**
+(life within /24 continues through the neighboring device's address — during `ifdown`
+of a session whose address is no longer needed by anyone, the orphan is removed); ARP
+is removed, and DHCP assignments and MSS clamp are rebuilt without this session.
 
-## 2.1 Переподключение после обрыва (защита от бана BRAS)
+## 2.1 Reconnection after a link failure (protection against a BRAS ban)
 
-При неверном пароле pppd выходит с кодом 19 (`AUTH_TOPEER_FAILED`), и без тормоза
-это превращается в поток PAP/CHAP-попыток к BRAS — за такое провайдеры банят
-линию. Паузами между попытками управляют настройки `redial_*` и `lcp_echo_*`
-(таблица в §4); механика движка:
+With an incorrect password, pppd exits with code 19 (`AUTH_TOPEER_FAILED`), and without
+throttling this turns into a stream of PAP/CHAP attempts to the BRAS — providers ban
+the line for that. The intervals between attempts are controlled by the `redial_*` and
+`lcp_echo_*` settings (table in §4); the engine mechanics are:
 
-* о смерти канала сеть узнаёт от pppd: LCP-эхо раз в `lcp_echo_interval` секунд,
-  обрыв — после `lcp_echo_failure` пропусков подряд. В UCI-секцию сети эти два
-  числа уходят одной опцией `keepalive '<failure> <interval>'` — именно в таком
-  порядке их разбирает `/lib/netifd/proto/ppp.sh` образа
-  (`lcp_failure=${keepalive%%[, ]*}`, `lcp_interval=${keepalive##*[, ]}`) и форма
-  LuCI (`write_keepalive` в `luci-proto-ppp`);
-* после падения netifd перезапускает pppd **немедленно**
-  (`interface_handle_config_change` → `interface_set_up`, `autostart=1`). Движок
-  получает hotplug-событие сессии (`ifdown`/`ifup-failed`), выясняет причину по
-  статусу netifd (`ubus call network.interface.<сессия> status`, поле
-  `errors[].code`) и назначает паузу: обычный обрыв — `redial_holdoff`×2^(n−1), но
-  не больше `redial_max_holdoff`; отказ аутентификации — `redial_auth_holdoff`;
-* пока пауза идёт, автоподъём подавлен: движок делает `ifdown` сессии, netifd
-  снимает `autostart` и номер больше не набирает (`proto-shell.c:
-  interface_set_down`). После отказа аутентификации он снимает `autostart` и сам —
-  при `option authfail 1` в секции `ppp.sh` зовёт `proto_block_restart`
-  (`proto_shell_block_restart` = `autostart=false`), и это происходит ещё до
-  решения движка;
-* по истечении паузы движок поднимает сессию сам (`ubus call
-  network.interface.<сессия> up`); успешный подъём (`hotplug ifup`) снимает
-  назначение и обнуляет счётчик неудач;
-* `USER_REQUEST` в `errors[].code` (так помечается `ifdown`, в том числе наш
-  собственный) повтор не назначает — движок не «дёргает» сессию, которую
-  остановил админ. Штатный способ остановить сессию — `option enabled '0'` плюс
-  `reload`: тогда её состояние снимается, а назначенная пауза отменяется.
+* the network learns about channel death from pppd: LCP echo every
+  `lcp_echo_interval` seconds, failure after `lcp_echo_failure` consecutive misses.
+  These two numbers go into the network UCI section as one option,
+  `keepalive '<failure> <interval>'` — this is exactly the order in which they are
+  parsed by `/lib/netifd/proto/ppp.sh` in the image
+  (`lcp_failure=${keepalive%%[, ]*}`, `lcp_interval=${keepalive##*[, ]}`) and by the
+  LuCI form (`write_keepalive` in `luci-proto-ppp`);
+* after a failure, netifd restarts pppd **immediately**
+  (`interface_handle_config_change` → `interface_set_up`, `autostart=1`). The engine
+  receives the session hotplug event (`ifdown`/`ifup-failed`), determines the cause
+  from netifd status (`ubus call network.interface.<session> status`, field
+  `errors[].code`), and schedules a delay: an ordinary failure —
+  `redial_holdoff`×2^(n−1), but no more than `redial_max_holdoff`; authentication
+  failure — `redial_auth_holdoff`;
+* while the delay is in effect, automatic setup is suppressed: the engine performs
+  `ifdown` on the session, netifd clears `autostart` and stops dialing
+  (`proto-shell.c: interface_set_down`). After an authentication failure, netifd also
+  clears `autostart` itself — with `option authfail 1` in the section, `ppp.sh` calls
+  `proto_block_restart` (`proto_shell_block_restart` = `autostart=false`), and this
+  happens even before the engine makes its decision;
+* when the delay expires, the engine brings up the session itself (`ubus call
+  network.interface.<session> up`); successful setup (`hotplug ifup`) cancels the
+  schedule and resets the failure counter;
+* `USER_REQUEST` in `errors[].code` (this is how `ifdown` is marked, including our own)
+  does not schedule a retry — the engine does not “poke” a session stopped by the
+  administrator. The standard way to stop a session is `option enabled '0'` plus
+  `reload`: then its state is removed and the scheduled delay is canceled.
 
-Назначение живёт в `/tmp/pppoe-bridge/redial.<сессия>`
-(`REDIAL_FAILS/REASON/DELAY/UNTIL/TOKEN/PID`) — как остальное состояние движка,
-до перезагрузки — и видно в `status`:
+The schedule lives in `/tmp/pppoe-bridge/redial.<session>`
+(`REDIAL_FAILS/REASON/DELAY/UNTIL/TOKEN/PID`) — like the rest of the engine state, it
+lasts until reboot — and is visible in `status`:
 
 ```
   пауза: wan1     причина auth повтор через 574 с (после него 600 с)
 ```
 
-Пауза считается от НАЧАЛЬНОЙ паузы самой сессии, а не от общей настройки: при
-флапе WAN все сессии падают одновременно, и без сдвига их PADI уходили бы одним
-всплеском. Начальный holdoff сессии с номером i — `redial_holdoff` +
-(i−1)×`redial_stagger` (тот же номер, что у таблицы policy-routing); формула,
-обоснование шага и поведение при флапе — §14.
+The delay is calculated from the session's own INITIAL delay, not from the global
+setting: during a WAN flap all sessions fail simultaneously, and without staggering
+their PADI would go out in one burst. The initial holdoff of session number i is
+`redial_holdoff` + (i−1)×`redial_stagger` (the same number as the policy-routing
+table); the formula, rationale for the step, and behavior during a flap are in §14.
 
-Пароль исправили — набрать сразу, не дожидаясь паузы:
+After correcting the password, dial immediately without waiting for the delay:
 
 ```sh
-/etc/init.d/pppoe-bridge reload     # reload/apply снимает паузу и набирает номер
+/etc/init.d/pppoe-bridge reload     # reload/apply cancels the delay and dials
 ```
 
-Особый случай — отказ аутентификации **сразу после обрыва канала** (карта S18):
-PADT до BRAS не дошёл (один кадр, при мёртвом линке он не уходит вовсе), BRAS
-держит старую сессию и отбивает новый вход, а креды при этом заведомо верные —
-сессия только что с ними работала. Такой отказ по коду/тексту/таймингу не
-отличим от неверного пароля, поэтому движок смотрит на контекст (работавшая
-сессия + обрыв не по нашей просьбе + креды не менялись) и начинает паузу с
-`redial_stale_holdoff` (60 с), удваивая её до `redial_auth_holdoff`. Неверный
-пароль при стабильном линке получает прежние 600 с. Механика и границы — §16.
+A special case is authentication failure **immediately after a channel failure**
+(S18 work item): PADT did not reach the BRAS (it is a single frame, and on a dead link
+it is not sent at all), the BRAS retains the old session and rejects the new login,
+while the credentials are known to be correct — the session was working with them
+moments ago. Such a failure is indistinguishable from an incorrect password by
+code/text/timing, so the engine examines the context (a working session + a failure
+not requested by us + unchanged credentials) and starts the delay at
+`redial_stale_holdoff` (60 s), doubling it up to `redial_auth_holdoff`. An incorrect
+password on a stable link still receives 600 s. The mechanics and limits are in §16.
 
-Почему не `persist` у pppd: собственная пауза pppd одна на все случаи
-(`holdoff` действует только вместе с `persist`), а нужно разное поведение при
-обрыве канала и при отказе аутентификации. Поэтому `holdoff` из конфига
-доезжает до pppd (его подставляет `ppp.sh`), но каденцию повторов держит
-движок. Таймер паузы — отдельный процесс (`sleep <пауза>` и затем подъём), он не
-блокирует ни init.d, ни hotplug.
+Why not pppd `persist`: pppd has one delay of its own for all cases (`holdoff` works
+only together with `persist`), whereas different behavior is needed for a channel
+failure and an authentication failure. Therefore `holdoff` from the configuration
+still reaches pppd (`ppp.sh` inserts it), but the engine controls the retry cadence.
+The delay timer is a separate process (`sleep <delay>` followed by setup); it blocks
+neither init.d nor hotplug.
 
-Идемпотентность: адреса ставятся `replace`, маршруты `replace`, правила —
-`del pref` + `add`, состояние и файл dnsmasq перезаписываются целиком, перезапуск
-dnsmasq делается только при изменении содержимого. Повторный `ifup` (netifd
-шлёт `ifupdate` при смене адреса) ничего не дублирует — доказано тестом T6.
+Idempotency: addresses are set with `replace`, routes with `replace`, rules with
+`del pref` + `add`; the state and dnsmasq file are rewritten in full, and dnsmasq is
+restarted only when the contents change. A repeated `ifup` (netifd sends `ifupdate`
+when the address changes) duplicates nothing — proven by test T6.
 
-Состояние сессии (`/tmp/pppoe-bridge/session.<имя>`) — основа шага снятия
-остатков, поэтому `pb_state_read` сначала обнуляет `PB_ST_*` и только потом
-читает файл: иначе при отсутствии state-файла (гонка «netifd завершил `ifup`
-раньше, чем hotplug записал состояние»; состояние потеряно) в переменных
-остались бы значения ПРЕДЫДУЩЕГО чтения, и шаг 0 снял бы правило и маршрут
-чужой живой сессии, а её собственное состояние разошлось бы с реальностью
-(находка R1 ре-ревью t_b6ce6e7a, проверка — T21).
+The session state (`/tmp/pppoe-bridge/session.<name>`) is the basis for leftover
+cleanup, so `pb_state_read` first resets `PB_ST_*` and only then reads the file:
+otherwise, if the state file were absent (a race where “netifd finished `ifup` before
+hotplug wrote the state”; state lost), the variables would retain values from the
+PREVIOUS read, and step 0 would remove the rule and route of another active session,
+while that session's own state would diverge from reality (finding R1 of re-review
+t_b6ce6e7a, check T21).
 
-Правила и маршруты снимаются **строго по полному набору селекторов**
-(`from <IP>/32` + `table` + `pref`, маршрут — `default dev <pppoe-N> table`), а
-`pb_apply_all` сначала снимает состояние сессий, которых больше нет в конфиге, и
-только потом переподнимает выжившие. Так выключение одной сессии не сносит
-правила другой: `pref`/`table` выбывшей сессии сразу достаются следующей по
-списку (`table = 100+N`, `pref = 2000+N` от номера включённой сессии) — иначе
-cleanup «по pref» удалял бы уже НОВОЕ правило переехавшей сессии, а состояние
-`session.<имя>` расходилось бы с реальностью (находка Ф3 ревью t_f110959e,
-проверка — T14).
+Rules and routes are removed **strictly by the full set of selectors**
+(`from <IP>/32` + `table` + `pref`; route — `default dev <pppoe-N> table`), and
+`pb_apply_all` first removes the state of sessions no longer present in the
+configuration and only then re-establishes the surviving ones. Thus disabling one
+session does not destroy another's rules: the departed session's `pref`/`table` are
+immediately assigned to the next session in the list (`table = 100+N`,
+`pref = 2000+N`, based on the enabled session number) — otherwise cleanup “by pref”
+would delete the moved session's NEW rule, and `session.<name>` state would diverge
+from reality (finding Ф3 of review t_f110959e, check T14).
 
-Если IP сессии изменился, клиентская аренда сбрасывается (bounce): файл аренд
-правится **между** остановкой и запуском инстанса dnsmasq (на остановке dnsmasq
-сам перезаписывает файл своими арендами), после чего клиент за ≤30 с (половина
-лиза 2m) получает новый адрес.
+If the session IP changes, the client lease is reset (bounce): the lease file is edited
+**between** stopping and starting the dnsmasq instance (on stop, dnsmasq itself
+overwrites the file with its leases), after which the client receives the new address
+within ≤30 s (half of the 2m lease).
 
-Вместе с арендой с моста снимается прежний адрес шлюза этой сессии, когда он
-отличается от нового (`old_gw != gw`). Это не только смена /24, но и смена IP
-**внутри** той же /24: при `…​.1 → …​.7` шлюз уезжает `…​.254 → …​.1`, и без снятия
-прежний `…​.254` оставался на `br-lan` сиротой — а это адрес, который DHCP может
-выдать другому клиенту (ARP-конфликт, сессия мертва молча). Адрес не снимается,
-если он служит шлюзом другой живой сессии (сосед по той же /24 работает через
-тот же `…​.1`) — находка М1 ре-ревью t_b6ce6e7a, проверка — T22.
+Together with the lease, the session's previous gateway address is removed from the
+bridge when it differs from the new one (`old_gw != gw`). This covers not only a /24
+change, but also an IP change **within** the same /24: with `…​.1 → …​.7`, the gateway
+moves `…​.254 → …​.1`, and without removal the previous `…​.254` would remain orphaned
+on `br-lan` — an address that DHCP could assign to another client (ARP conflict, the
+session silently dies). The address is not removed if it serves as the gateway of
+another active session (a neighbor in the same /24 works through the same `…​.1`) —
+finding М1 of re-review t_b6ce6e7a, check T22.
 
-## 3. Файлы (overlay `files/`)
+## 3. Files (overlay `files/`)
 
-| Файл | Роль | Режим |
+| File | Role | Mode |
 |---|---|---|
-| `etc/config/pppoe-bridge` | UCI-схема: `settings`/`session`/`binding` (п.4) | 644 |
-| `etc/pppoe-bridge.example` | полный пример заполнения (две сессии, два клиента) | 644 |
-| `etc/config/network` | клиентский мост `br-lan` (порт eth1), `wan`=eth0, mgmt | 644 |
-| `etc/config/dhcp` | инстансы dnsmasq `mgmt` и `clients` (п.5) | 644 |
-| `etc/dnsmasq.clients.conf` | статическая часть клиентского DHCP: `dhcp-ignore=#known` | 644 |
-| `etc/config/firewall` | `forward lan→wan` (без NAT), DHCP в зону lan, сессии — в зоне wan | 644 |
-| `usr/lib/pppoe-bridge/common.sh` | вся логика движка (одна реализация на init.d/hotplug/тесты) | 644 |
-| `etc/init.d/pppoe-bridge` | procd-сервис движка (карта S8): `start_service`/`reload_service`/`stop_service`/`status_service` + триггер `config.change`; генерация network/firewall (S18, до netifd), раскладка секции релея в `/etc/config/pppoe` + её ACL (S6, fail-closed), `apply`, `doctor` | 755 |
-| `etc/hotplug.d/iface/99-pppoe-bridge` | события сессий (ifup/ifupdate/ifdown/ifup-failed/free) и решение о повторном наборе | 755 |
-| `etc/uci-defaults/80-pppoe-bridge` | первый запуск: разложить сессии до старта netifd | 644 |
+| `etc/config/pppoe-bridge` | UCI schema: `settings`/`session`/`binding` (item 4) | 644 |
+| `etc/pppoe-bridge.example` | complete configuration example (two sessions, two clients) | 644 |
+| `etc/config/network` | client bridge `br-lan` (eth1 port), `wan`=eth0, mgmt | 644 |
+| `etc/config/dhcp` | dnsmasq instances `mgmt` and `clients` (item 5) | 644 |
+| `etc/dnsmasq.clients.conf` | static part of client DHCP: `dhcp-ignore=#known` | 644 |
+| `etc/config/firewall` | `forward lan→wan` (without NAT), DHCP in the lan zone, sessions in the wan zone | 644 |
+| `usr/lib/pppoe-bridge/common.sh` | all engine logic (one implementation for init.d/hotplug/tests) | 644 |
+| `etc/init.d/pppoe-bridge` | engine procd service (S8 work item): `start_service`/`reload_service`/`stop_service`/`status_service` + `config.change` trigger; network/firewall generation (S18, before netifd), rendering the relay section into `/etc/config/pppoe` + its ACL (S6, fail-closed), `apply`, `doctor` | 755 |
+| `etc/hotplug.d/iface/99-pppoe-bridge` | session events (ifup/ifupdate/ifdown/ifup-failed/free) and redial decision | 755 |
+| `etc/uci-defaults/80-pppoe-bridge` | first run: render sessions before netifd starts | 644 |
 
-Скрипты: `/bin/sh` (busybox ash), shellcheck-чисты (`# shellcheck shell=busybox`,
-подавления только для намеренного split по `IFS=.`).
+Scripts: `/bin/sh` (busybox ash), shellcheck-clean (`# shellcheck shell=busybox`;
+suppressions only for intentional splitting on `IFS=.`).
 
-Команды на устройстве:
+On-device commands:
 
 ```sh
-/etc/init.d/pppoe-bridge status     # сессии, привязки, поднятые туннели, релей
-/etc/init.d/pppoe-bridge reload     # после правки /etc/config/pppoe-bridge
-/etc/init.d/pppoe-bridge apply      # только применить к поднятым сессиям
-/etc/init.d/pppoe-bridge doctor     # диагностика отказов (карта S8, §11)
-/etc/init.d/pppoe-bridge stop       # снять правила/адреса/выдачи
+/etc/init.d/pppoe-bridge status     # sessions, bindings, established tunnels, relay
+/etc/init.d/pppoe-bridge reload     # after editing /etc/config/pppoe-bridge
+/etc/init.d/pppoe-bridge apply      # only apply to established sessions
+/etc/init.d/pppoe-bridge doctor     # failure diagnostics (S8 work item, §11)
+/etc/init.d/pppoe-bridge stop       # remove rules/addresses/assignments
 ```
 
-### 3.1 Сервис procd и триггер «Save & Apply» (карта S8)
+### 3.1 procd service and the “Save & Apply” trigger (S8 work item)
 
-Скрипт init.d — procd-сервис (`USE_PROCD=1`), как штатный firewall (fw4):
-своего демона у движка нет, объект сервиса в procd нужен ради триггеров.
+The init.d script is a procd service (`USE_PROCD=1`), like the standard firewall
+(fw4): the engine has no daemon of its own; the service object in procd is needed for
+triggers.
 
-* `start_service` — раскладка конфигурации + применение (то же, что `reload`);
-  в boot-фазе (S18, до netifd и firewall) — только раскладка (`pb_boot_config`),
-  перезагружать ещё не поднятые сервисы нечего;
-* `reload_service` — сюда приходит триггер `config.change` по пакету
-  `pppoe-bridge` (`service_triggers` → `procd_add_reload_trigger`): правка
-  конфигурации в LuCI + «Save & Apply» перезапускает движок без ручной команды
-  (ubus-событие `config.change` шлёт rpcd — CLI `uci` этого не умеет). Голый
-  `uci commit` в SSH событий не шлёт: после него движок перезапускает
-  `/etc/init.d/pppoe-bridge reload` (или `reload_config`, docs/flashing.md §6);
+* `start_service` — configuration rendering + application (same as `reload`); during
+  the boot phase (S18, before netifd and firewall) — rendering only
+  (`pb_boot_config`), since services that have not started yet have nothing to reload;
+* `reload_service` — this receives the `config.change` trigger for the `pppoe-bridge`
+  package (`service_triggers` → `procd_add_reload_trigger`): editing the configuration
+  in LuCI + “Save & Apply” restarts the engine without a manual command (the
+  `config.change` ubus event is sent by rpcd — the `uci` CLI cannot do this). A bare
+  `uci commit` over SSH sends no events: after it, the engine is restarted with
+  `/etc/init.d/pppoe-bridge reload` (or `reload_config`, `docs/flashing.md` §6);
 * `stop_service` — `pb_teardown`; `status_service` — `pb_status`;
-* `boot()` (S18) вызывает procd-`start`, чтобы сервис и триггер встали на
-  загрузке, а не после первого ручного `start`.
+* `boot()` (S18) calls procd `start` so that the service and trigger are installed at
+  boot rather than after the first manual `start`.
 
-Триггер `network` намеренно НЕ подписан: секции `proto pppoe` в
-`/etc/config/network` движок генерирует сам (`pb_gen_network`), и подписка на
-`network` замкнула бы петлю `reload → pb_reload_config → uci commit network →
-config.change network → reload`. Симлинки автозагрузки не изменились: `S18`
-(до netifd S20) и `K87`.
+The `network` trigger is deliberately NOT subscribed: the engine itself generates the
+`proto pppoe` sections in `/etc/config/network` (`pb_gen_network`), and subscribing to
+`network` would close the loop `reload → pb_reload_config → uci commit network →
+config.change network → reload`. Boot symlinks are unchanged: `S18` (before netifd
+S20) and `K87`.
 
-Проверка триггера на хосте — `tests/procd-doctor-test.sh` (эмуляция
-procd-окружения: регистрация сервиса, триггер, прогон команды триггера и
-проверка, что конфигурация применилась). На живом устройстве триггер проверяется
-приёмкой: правка сессии в LuCI + «Save & Apply» — сессия поднимается сама.
+The host-side trigger check is `tests/procd-doctor-test.sh` (emulation of the procd
+environment: service registration, trigger, running the trigger command, and checking
+that the configuration was applied). On a live device, the trigger is checked during
+on-device acceptance: edit a session in LuCI + “Save & Apply” — the session comes up
+by itself.
 
-## 4. UCI-схема `/etc/config/pppoe-bridge`
+## 4. UCI schema `/etc/config/pppoe-bridge`
 
 ```uci
-config settings 'settings'          # все опции необязательны
-	option wan_device 'eth0'    # порт провайдера для PPPoE-сессий
-	option lan_device 'br-lan'  # клиентский мост (адрес <IP/24>.1 ставится сюда)
-	option mtu '1492'           # MTU/MRU сессии и опция 26 клиентам
-	option dhcp_lease '2m'      # лиз клиентам (минимум dnsmasq, см. п.7)
-	option proxy_arp '0'        # '1' — отвечать на ARP клиентов в провайдерской /24
-	                            # (умолчание '0': с ним клиенты отклоняют адрес — §10)
-	option addr_mode 'net30'    # режим адресации клиента: net30 | net24 | strict32 (§5.1)
-	option redial_holdoff '5'   # пауза перед повтором набора, с (§2.1)
-	option redial_max_holdoff '300'   # предел роста паузы, с
-	option redial_auth_holdoff '600'  # пауза после отказа аутентификации, с
-	option redial_stagger '3'         # сдвиг первого повтора между сессиями, с (§14)
-	option redial_stale_holdoff '60'  # короткая пауза, если отказ пришёл сразу
-	                                  # после обрыва канала; ×2 до auth-паузы (§16)
-	option redial_stale_window '600'  # «свежесть» обрыва для этого подозрения, с
-	option lcp_echo_interval '20'     # интервал LCP-эхо, с
-	option lcp_echo_failure '5'       # пропущенных LCP-эхо до «канал умер»
-	option usb_mode 'rndis'     # карта S1: класс USB-эмуляции mgmt-порта
-	option usb_serial '1'       # карта S1: ACM-консоль
-	option inbound_mode 'all'   # карта S12: входящие WAN→LAN — all | none | ports (§13)
-	list inbound_port '5900'    # карта S12: порт/диапазон, только при inbound_mode 'ports'
+config settings 'settings'          # all options are optional
+	option wan_device 'eth0'    # provider port for PPPoE sessions
+	option lan_device 'br-lan'  # client bridge (the <IP/24>.1 address is assigned here)
+	option mtu '1492'           # session MTU/MRU and option 26 for clients
+	option dhcp_lease '2m'      # client lease (dnsmasq minimum, see item 7)
+	option proxy_arp '0'        # '1' — answer ARP for clients in the provider /24
+	                            # (default '0': with it enabled, clients reject the address — §10)
+	option addr_mode 'net30'    # client addressing mode: net30 | net24 | strict32 (§5.1)
+	option redial_holdoff '5'   # delay before redialing, s (§2.1)
+	option redial_max_holdoff '300'   # delay growth limit, s
+	option redial_auth_holdoff '600'  # delay after authentication failure, s
+	option redial_stagger '3'         # stagger between sessions' first retries, s (§14)
+	option redial_stale_holdoff '60'  # short delay if failure arrives immediately
+	                                  # after a channel failure; ×2 up to the auth delay (§16)
+	option redial_stale_window '600'  # freshness window of the failure for this suspicion, s
+	option lcp_echo_interval '20'     # LCP echo interval, s
+	option lcp_echo_failure '5'       # missed LCP echoes before “channel is dead”
+	option usb_mode 'rndis'     # S1 work item: USB emulation class of the management port
+	option usb_serial '1'       # S1 work item: ACM console
+	option inbound_mode 'all'   # S12 work item: inbound WAN→LAN — all | none | ports (§13)
+	list inbound_port '5900'    # S12 work item: port/range, only with inbound_mode 'ports'
 
-config session 'wan1'               # имя секции = имя сессии = имя интерфейса
+config session 'wan1'               # section name = session name = interface name
 	option username 'login@provider'
 	option password 'secret'
-	option enabled '1'          # '0' — сессия не поднимается (по умолчанию '1')
-	option addr_mode 'strict32' # необязательно: переопределяет settings (net30|net24|strict32, §5.1)
-	option client_mac_mode '0'  # '1' — PPPoE с MAC привязанного клиента (§12)
+	option enabled '1'          # '0' — session is not established (default '1')
+	option addr_mode 'strict32' # optional: overrides settings (net30|net24|strict32, §5.1)
+	option client_mac_mode '0'  # '1' — PPPoE with the bound client's MAC (§12)
 
 config binding
 	option mac '02:00:00:00:00:05'
-	option session 'wan1'       # этой сессии может соответствовать один MAC
+	option session 'wan1'       # one MAC can correspond to this session
 ```
 
-### 4.1 Имена, типы и диапазоны (для формы LuCI, карта S3)
+### 4.1 Names, types, and ranges (for the LuCI form, S3 work item)
 
-Все опции — в секции `settings`, кроме `addr_mode`, которая может стоять ещё и в
-секции `session` (переопределение на одну сессию). Значения вне диапазона или не
-число не ломают движок: он пишет сообщение в syslog (тег `pppoe-bridge`) и берёт
-умолчание.
+All options are in the `settings` section except `addr_mode`, which can also be in the
+`session` section (a per-session override). Out-of-range or non-numeric values do not
+break the engine: it writes a message to syslog (tag `pppoe-bridge`) and uses the
+default.
 
-| Опция | Тип | Диапазон | Умолчание | Что делает |
+| Option | Type | Range | Default | Purpose |
 |---|---|---|---|---|
-| `addr_mode` | enum | `net30` \| `net24` \| `strict32` | `net30` | адресация клиента: /30 (шлюз — второй рабочий адрес блока, §5.1), /24 (шлюз `<IP/24>.1`) или ровно /32 с маршрутом опциями 121/249 |
-| `redial_holdoff` | int, с | 1..3600 | 5 | пауза перед повтором после обрыва; удваивается после каждой неудачи (§2.1) |
-| `redial_max_holdoff` | int, с | 1..86400 | 300 | предел роста паузы (если меньше `redial_holdoff` — берётся `redial_holdoff`) |
-| `redial_auth_holdoff` | int, с | 1..86400 | 600 | пауза после отказа аутентификации (pppd exit 11/19) |
-| `redial_stagger` | int, с | 0..60 | 3 | сдвиг первого повтора между сессиями: начальный holdoff сессии i = `redial_holdoff` + (i−1)×`redial_stagger` (при флапе WAN разносит PADI; §14). `0` — сдвига нет |
-| `redial_stale_holdoff` | int, с | 1..86400 | 60 | короткая пауза, когда отказ аутентификации пришёл сразу после обрыва канала (залипшая сессия BRAS); удваивается до `redial_auth_holdoff` (§16). Неверный пароль при стабильном линке её не получает |
-| `redial_stale_window` | int, с | 1..3600 | 600 | насколько свежим должен быть обрыв канала, чтобы подозревать залипшую сессию; старше окна — обычная `redial_auth_holdoff` (§16) |
-| `lcp_echo_interval` | int, с | 1..3600 | 20 | интервал LCP-эхо → `lcp-echo-interval` |
-| `lcp_echo_failure` | int | 1..100 | 5 | пропущенных подряд LCP-эхо → `lcp-echo-failure` |
-| `mtu` | int | 576..1500 | 1492 | MTU/MRU сессии и опция 26 клиентам |
-| `dhcp_lease` | string | — | `2m` | лиз клиентам (dnsmasq держит минимум 2m) |
-| `proxy_arp` | bool | — | `0` | отвечать на ARP клиентов в провайдерской /24. Включение даёт DHCPDECLINE-цикл у клиентов (macOS) — см. §10 и docs/troubleshooting.md |
-| `wan_device` / `lan_device` | dev | — | `eth0` / `br-lan` | порт провайдера / клиентский мост |
-| `inbound_mode` | enum | `all` \| `none` \| `ports` | `all` | входящие соединения WAN→LAN: весь транзит / запрещены / только порты из `inbound_port` (§13) |
-| `inbound_port` | list: int \| `A-B` | 1..65535, A ≤ B | — (пусто) | порты для режима `ports`; один `config rule` на запись, `proto` не задаётся → tcp+udp (§13) |
-| `client_mac_mode` | bool, в секции `session` | — | `0` (выключено) | PPPoE-сессия идёт с MAC привязанного клиента через macvlan `pvmacN` (§12) |
+| `addr_mode` | enum | `net30` \| `net24` \| `strict32` | `net30` | client addressing: /30 (gateway is the second usable address of the block, §5.1), /24 (gateway `<IP/24>.1`), or exactly /32 with a route via options 121/249 |
+| `redial_holdoff` | int, s | 1..3600 | 5 | delay before retry after a failure; doubles after each failure (§2.1) |
+| `redial_max_holdoff` | int, s | 1..86400 | 300 | delay growth limit (if less than `redial_holdoff`, `redial_holdoff` is used) |
+| `redial_auth_holdoff` | int, s | 1..86400 | 600 | delay after authentication failure (pppd exit 11/19) |
+| `redial_stagger` | int, s | 0..60 | 3 | stagger between sessions' first retries: initial holdoff of session i = `redial_holdoff` + (i−1)×`redial_stagger` (spreads PADI during a WAN flap; §14). `0` — no stagger |
+| `redial_stale_holdoff` | int, s | 1..86400 | 60 | short delay when authentication failure arrives immediately after a channel failure (stale BRAS session); doubles up to `redial_auth_holdoff` (§16). An incorrect password on a stable link does not receive it |
+| `redial_stale_window` | int, s | 1..3600 | 600 | how recent the channel failure must be to suspect a stale session; older than the window — ordinary `redial_auth_holdoff` (§16) |
+| `lcp_echo_interval` | int, s | 1..3600 | 20 | LCP echo interval → `lcp-echo-interval` |
+| `lcp_echo_failure` | int | 1..100 | 5 | consecutive missed LCP echoes → `lcp-echo-failure` |
+| `mtu` | int | 576..1500 | 1492 | session MTU/MRU and option 26 for clients |
+| `dhcp_lease` | string | — | `2m` | client lease (dnsmasq enforces a 2m minimum) |
+| `proxy_arp` | bool | — | `0` | answer ARP for clients in the provider /24. Enabling it causes a DHCPDECLINE loop on clients (macOS) — see §10 and `docs/troubleshooting.md` |
+| `wan_device` / `lan_device` | dev | — | `eth0` / `br-lan` | provider port / client bridge |
+| `inbound_mode` | enum | `all` \| `none` \| `ports` | `all` | inbound WAN→LAN connections: all forwarding / denied / only ports from `inbound_port` (§13) |
+| `inbound_port` | list: int \| `A-B` | 1..65535, A ≤ B | — (empty) | ports for `ports` mode; one `config rule` per entry, `proto` is not set → tcp+udp (§13) |
+| `client_mac_mode` | bool, in the `session` section | — | `0` (disabled) | PPPoE session uses the bound client's MAC through macvlan `pvmacN` (§12) |
 
-Форма S3 должна показывать `lcp_echo_*` и `redial_*` в одной группе
-«переподключение»: админ настраивает их вместе. В сеть уходит
-`option keepalive '<lcp_echo_failure> <lcp_echo_interval>'` — порядок полей
-именно такой (`ppp.sh` и LuCI-форма proto-ppp кладут первым порог отказов);
-`lcp_echo_failure = 0` (выключить контроль живости) форма не должна предлагать —
-движок всё равно берёт умолчание, потому что 0 вне диапазона.
+The S3 form must show `lcp_echo_*` and `redial_*` in one “reconnection” group: the
+administrator configures them together. The network receives
+`option keepalive '<lcp_echo_failure> <lcp_echo_interval>'` — the field order is
+exactly this (`ppp.sh` and the LuCI proto-ppp form put the failure threshold first);
+the form must not offer `lcp_echo_failure = 0` (disable liveness checking) — the engine
+uses the default anyway because 0 is outside the range.
 
-Движок раскладывает включённые сессии в `/etc/config/network` секциями
-`proto pppoe` на `wan_device`, дописывает их в `list network` зоны `wan`
-firewall и считает «своими» только секции с маркером `option pbridge '1'`
-(чужие секции с тем же именем не трогаются). Устройство `pppoe-<имя>` создаёт
-netifd (ppp.sh: `ifname "${proto}-${config}"`).
+The engine renders enabled sessions into `/etc/config/network` as `proto pppoe`
+sections on `wan_device`, adds them to `list network` in the firewall `wan` zone, and
+considers only sections marked `option pbridge '1'` to be its own (unrelated sections
+with the same name are left untouched). The `pppoe-<name>` device is created by netifd
+(ppp.sh: `ifname "${proto}-${config}"`).
 
-Проверки значений: имя сессии — `[A-Za-z0-9_-]` **до 9 символов** и не из
-зарезервированных (`wan lan mgmt loopback globals`); MAC — строгий шаблон;
-некорректные записи пропускаются с сообщением в syslog (тег `pppoe-bridge`).
+Value checks: session name — `[A-Za-z0-9_-]` **up to 9 characters** and not one of the
+reserved names (`wan lan mgmt loopback globals`); MAC — strict pattern; invalid entries
+are skipped with a message to syslog (tag `pppoe-bridge`).
 
-Предел 9 символов (а не «до 15») — из IFNAMSIZ: устройство сессии называется
-`pppoe-<имя>` (ppp.sh: `ifname "${proto}-${config}"`), значащих символов в имени
-интерфейса 15, то есть на имя остаётся 6+9. pppd 2.5.2 обрезает более длинный
-`ifname` через `strlcpy` молча (options.c: `req_ifname[IFNAMSIZ]`), после чего
-движок не находит устройство `pppoe-<имя>`, а две длинные сессии схлопываются в
-одно обрезанное имя.
+The 9-character limit (rather than “up to 15”) comes from IFNAMSIZ: the session device
+is named `pppoe-<name>` (ppp.sh: `ifname "${proto}-${config}"`), an interface name has
+15 significant characters, leaving 6+9 for the name. pppd 2.5.2 silently truncates a
+longer `ifname` through `strlcpy` (options.c: `req_ifname[IFNAMSIZ]`), after which the
+engine cannot find the `pppoe-<name>` device, and two long sessions collapse into one
+truncated name.
 
-Логины/пароли никогда не попадают в командную строку shell — только в
-`uci set network.<сессия>.username=<значение>` (значение передаётся uci как
-аргумент, `eval` не используется). Разбор `/etc/config/pppoe-bridge` — свой
-(без `/lib/functions.sh`), но по правилам libuci: значение в одинарных кавычках,
-кавычка внутри значения записана как кавычка+обратный слэш+две кавычки. Поля
-внутренних форматов движка (`.sessions.gen`, состояние) разделяются TAB, а не
-`|`: логин провайдера вида `login|domain` иначе молча резался по разделителю
-(находка Ф1 ревью t_f110959e, проверка — T12).
+Usernames/passwords never appear on the shell command line — only in
+`uci set network.<session>.username=<value>` (the value is passed to uci as an
+argument; `eval` is not used). Parsing of `/etc/config/pppoe-bridge` is our own
+(without `/lib/functions.sh`), but follows libuci rules: the value is in single quotes;
+a quote inside the value is written as quote+backslash+two quotes. Fields in the
+engine's internal formats (`.sessions.gen`, state) are separated by TAB, not `|`: a
+provider username such as `login|domain` would otherwise be silently split at the
+delimiter (finding Ф1 of review t_f110959e, check T12).
 
-## 5. Клиентский DHCP
+## 5. Client DHCP
 
-Клиентский сегмент обслуживает **отдельный инстанс dnsmasq** `clients`
-(`config dnsmasq 'clients'` в `/etc/config/dhcp`): `list interface 'lan'`,
-`port 0` (DNS не обслуживаем — клиент получает DNS провайдера опцией 6),
-отдельный файл аренд `/tmp/dhcp.clients.leases`.
+The client segment is served by a **separate dnsmasq instance** `clients`
+(`config dnsmasq 'clients'` in `/etc/config/dhcp`): `list interface 'lan'`,
+`port 0` (we do not serve DNS — the client receives the provider DNS via option 6),
+and a separate lease file `/tmp/dhcp.clients.leases`.
 
-Конфигурация инстанса состоит из трёх частей:
+The instance configuration consists of three parts:
 
-1. `prologue` — то, что генерирует штатный `dnsmasq.init` из UCI
+1. `prologue` — what the standard `dnsmasq.init` generates from UCI
    (`--interface=br-lan --bind-dynamic --port=0 --dhcp-authoritative …`);
-2. `/etc/dnsmasq.clients.conf` — статика из образа:
-   `dhcp-ignore=#known` (чужие MAC `ignored`);
-3. `/tmp/dnsmasq.clients.d/pppoe-bridge.conf` — генерируется движком:
+2. `/etc/dnsmasq.clients.conf` — static configuration from the image:
+   `dhcp-ignore=#known` (unrelated MACs are `ignored`);
+3. `/tmp/dnsmasq.clients.d/pppoe-bridge.conf` — generated by the engine:
 
 ```
-dhcp-option=26,1492                                   # MTU клиентов = settings.mtu
-dhcp-range=198.51.100.4,static,255.255.255.252,2m   # net30 (умолчание): /30-блок клиента
+dhcp-option=26,1492                                   # client MTU = settings.mtu
+dhcp-range=198.51.100.4,static,255.255.255.252,2m   # net30 (default): client /30 block
 dhcp-host=02:00:00:00:00:05,198.51.100.5,set:pb_wan1
-dhcp-option=tag:pb_wan1,3,198.51.100.6               # шлюз — второй рабочий адрес блока
-dhcp-option=tag:pb_wan1,6,203.0.113.53               # DNS сессии (usepeerdns)
+dhcp-option=tag:pb_wan1,3,198.51.100.6               # gateway — second usable address of the block
+dhcp-option=tag:pb_wan1,6,203.0.113.53               # session DNS (usepeerdns)
 ```
 
-В режиме `net24` (§5.1) те же строки выглядят как раньше — диапазон /24 и шлюз
+In `net24` mode (§5.1), the same lines look as before — a /24 range and gateway
 `<IP/24>.1`:
 
 ```
-dhcp-range=198.51.100.0,static,255.255.255.0,2m      # net24: вся провайдерская /24
-dhcp-option=tag:pb_wan1,3,198.51.100.1               # шлюз = <IP/24>.1
+dhcp-range=198.51.100.0,static,255.255.255.0,2m      # net24: entire provider /24
+dhcp-option=tag:pb_wan1,3,198.51.100.1               # gateway = <IP/24>.1
 ```
 
-В режиме `strict32` (§5.1) к записи сессии добавляются ещё три строки — клиенту
-уходит /32 и маршрут по умолчанию:
+In `strict32` mode (§5.1), three more lines are added to the session record — the
+client receives /32 and a default route:
 
 ```
-dhcp-option-force=tag:pb_wan1,1,255.255.255.255      # маска клиента — ровно /32
+dhcp-option-force=tag:pb_wan1,1,255.255.255.255      # client mask — exactly /32
 dhcp-option-force=tag:pb_wan1,121,0.0.0.0/0,198.51.100.1   # RFC 3442
-dhcp-option-force=tag:pb_wan1,249,0.0.0.0/0,198.51.100.1   # то же для MS-клиентов
+dhcp-option-force=tag:pb_wan1,249,0.0.0.0/0,198.51.100.1   # same for MS clients
 ```
 
-`dhcp-range` со словом `static` — единственный способ разрешить dnsmasq
-обслуживать статические выдачи, не заводя динамического пула (man dnsmasq:
-«…mode static … tells dnsmasq to enable DHCP for the network specified, but not
+`dhcp-range` with the word `static` is the only way to allow dnsmasq to serve static
+assignments without creating a dynamic pool (man dnsmasq:
+“…mode static … tells dnsmasq to enable DHCP for the network specified, but not
 to dynamically allocate IP addresses: only hosts which have static addresses
-given via --dhcp-host … will be served»). Без него dnsmasq выключает DHCP
-целиком — проверено на 2.93 (лог «started … DNS disabled» и ни одного
-DHCP-события). Диапазон объявляется на каждую уникальную клиентскую подсеть
-(в net30 — на каждый /30-блок, в net24 — на каждую /24); маску диапазона dnsmasq
-несёт клиенту опцией 1 сам, поэтому в net30 клиент получает ровно
-`255.255.255.252` (проверено живым `udhcpc` в netns — сценарий C8). Тег сессии
-несёт опции 3/6, тег `known` dnsmasq ставит сам для MAC из `dhcp-host`.
+given via --dhcp-host … will be served”). Without it, dnsmasq disables DHCP entirely —
+verified on 2.93 (log “started … DNS disabled” and not a single DHCP event). A range
+is declared for each unique client subnet (in net30 — for each /30 block, in net24 —
+for each /24); dnsmasq itself sends the range mask to the client in option 1, so in
+net30 the client receives exactly `255.255.255.252` (verified with a live `udhcpc` in
+netns — scenario C8). The session tag carries options 3/6; dnsmasq itself sets the
+`known` tag for MACs from `dhcp-host`.
 
-Лизы: `option dhcp_lease`, по умолчанию `2m`. dnsmasq **зажимает минимум
-2 минуты** (эмпирически: `60s` → выдача 120 с, лог «lease time 2m») — поэтому
-в конфигурации стоит эффективное значение, а не 60s из карты.
+Leases: `option dhcp_lease`, default `2m`. dnsmasq **enforces a minimum of 2 minutes**
+(empirically: `60s` → assignment of 120 s, log “lease time 2m”) — therefore the
+configuration contains the effective value rather than 60s from the work item.
 
-### 5.1 Режимы адресации клиента: `net30` (умолчание), `net24`, `strict32`
+### 5.1 Client addressing modes: `net30` (default), `net24`, `strict32`
 
-Режим задаётся на устройство (`settings.addr_mode`) и переопределяется на
-отдельную сессию (`option addr_mode` в `config session`). Расчёт адресации —
-одна функция `pb_addr_plan` (common.sh): ею пользуются и подъём сессии (адрес на
-br-lan), и генератор dnsmasq (сеть/маска/шлюз выдачи), поэтому выдача клиенту не
-может разойтись с адресом устройства.
+The mode is set per device (`settings.addr_mode`) and overridden for an individual
+session (`option addr_mode` in `config session`). Addressing is calculated by one
+function, `pb_addr_plan` (common.sh): it is used both by session setup (address on
+br-lan) and by the dnsmasq generator (network/mask/gateway of the assignment), so the
+client assignment cannot diverge from the device address.
 
-| Режим | Клиент получает | Шлюз (адрес устройства) | Кому подходит | Минусы |
+| Mode | Client receives | Gateway (device address) | Suitable for | Drawbacks |
 |---|---|---|---|---|
-| `net30` (умолчание, карта S13) | IP сессии с маской `/30` | **второй рабочий адрес** того же /30-блока | всем DHCP-клиентам, включая macOS | адрес клиента делится с соседом по /30: две сессии в одном блоке несовместимы; адреса `…​.0/…​.3` по модулю 4 обслуживаются как net24 |
-| `net24` | IP сессии с маской `/24` | `<IP/24>.1` (при IP `…​.1` — `…​.254`, §7) | прежнее поведение, совместимость | клиент считает провайдерскую /24 on-link и ARP-ит соседей — при `proxy_arp=0` связь с ними мертва |
-| `strict32` | ровно `/32` (опция 1) | `<IP/24>.1`, маршрут опциями 121/249 | Linux (dhcpcd/systemd-networkd/NetworkManager), свежие Windows | macOS разбирает 121/249 криво; старые Windows и часть embedded — нет |
+| `net30` (default, S13 work item) | session IP with a `/30` mask | **second usable address** of the same /30 block | all DHCP clients, including macOS | the client address shares the /30 with a neighbor: two sessions in one block are incompatible; addresses `…​.0/…​.3` modulo 4 are served as net24 |
+| `net24` | session IP with a `/24` mask | `<IP/24>.1` (for IP `…​.1` — `…​.254`, §7) | previous behavior, compatibility | the client considers the provider /24 on-link and ARPs for neighbors — with `proxy_arp=0`, communication with them is dead |
+| `strict32` | exactly `/32` (option 1) | `<IP/24>.1`, route via options 121/249 | Linux (dhcpcd/systemd-networkd/NetworkManager), recent Windows | macOS parses 121/249 poorly; old Windows and some embedded clients do not support them |
 
-**Зачем net30 (дефект net24).** В net24 клиент получает маску /24 и считает
-on-link всю провайдерскую /24: обращаясь к соседу по сегменту, он ARP-ит его
-напрямую, а устройство на этот ARP не отвечает (`proxy_arp=0` — с `1` клиенты
-отклоняют выданный адрес по ARP-конфликту, живая приёмка 15.10.2026). В итоге
-связь с соседями по провайдерскому сегменту мертва, хотя через туннель они
-достижимы. `strict32` эту проблему решает (клиент не знает /24), но ломается о
-кривую поддержку опций 121/249 у macOS — основных клиентов. net30 закрывает оба
-случая: клиент и шлюз — соседи внутри /30, поэтому клиент ARP-ит только шлюз, а
-всё остальное (включая соседей по /24) идёт через него; маска и шлюз доезжают
-обычными опциями 1 и 3, которые понимает любой DHCP-клиент.
+**Why net30 (the net24 defect).** In net24, the client receives a /24 mask and
+considers the entire provider /24 on-link: when accessing a segment neighbor, it ARPs
+for it directly, and the device does not answer that ARP (`proxy_arp=0` — with `1`,
+clients reject the assigned address due to an ARP conflict, on-device acceptance
+15.10.2026). As a result, communication with neighbors in the provider segment is dead,
+although they are reachable through the tunnel. `strict32` solves this problem (the
+client does not know the /24), but runs into poor support for options 121/249 in macOS —
+the primary clients. net30 covers both cases: the client and gateway are neighbors
+within a /30, so the client ARPs only for the gateway, and everything else (including
+neighbors in the /24) goes through it; the mask and gateway are delivered by ordinary
+options 1 and 3, which any DHCP client understands.
 
-**Механика net30.** /30-блок — четыре адреса: сеть, два рабочих и
-широковещательный. Клиент занимает свой IP сессии (он обязан быть одним из двух
-рабочих), устройство — второй рабочий адрес того же блока:
+**net30 mechanics.** A /30 block has four addresses: network, two usable addresses, and
+broadcast. The client claims its session IP (it must be one of the two usable
+addresses), and the device claims the second usable address of the same block:
 
 ```
-IP сессии 198.51.100.25 → блок 198.51.100.24/30, устройство/шлюз 198.51.100.26
-IP сессии 198.51.100.26 → блок 198.51.100.24/30, устройство/шлюз 198.51.100.25
+Session IP 198.51.100.25 → block 198.51.100.24/30, device/gateway 198.51.100.26
+Session IP 198.51.100.26 → block 198.51.100.24/30, device/gateway 198.51.100.25
 ```
 
-Устройство ставит на клиентский мост адрес шлюза с маской /30, dnsmasq выдаёт
-диапазон этого /30 (static) с шлюзом-соседом, а обратный трафик идёт по
-connected-маршруту `198.51.100.24/30 dev br-lan` (статический ARP на клиента —
-как в net24, меняется только маска). Политика маршрутизации (`ip rule from
-<IP>/32`) не зависит от режима.
+The device assigns the gateway address with a /30 mask to the client bridge, dnsmasq
+provides that /30 range (static) with the neighboring gateway, and return traffic uses
+the connected route `198.51.100.24/30 dev br-lan` (static ARP for the client — as in
+net24; only the mask changes). The routing policy (`ip rule from <IP>/32`) does not
+depend on the mode.
 
-**Крайние случаи (осознанные решения).**
+**Edge cases (deliberate decisions).**
 
-* **Адрес не раскладывается в /30** — последний октет `…​.0` или `…​.3` по
-  модулю 4 (адрес сети / широковещательный адрес своего /30). Такой адрес
-  клиенту с маской /30 не выдать, поэтому сессия **обслуживается как net24**
-  (деградация, а не отказ: иначе четверть провайдерских адресов осталась бы без
-  связи). Причина — в лог, в состояние `addr.<сессия>` и в «Статус»/`doctor`.
-* **Две сессии в одном /30-блоке** (провайдер выдал `…​.25` и `…​.26` на разные
-  логины): шлюз одной совпадает с адресом клиента другой — ARP-конфликт, сессия
-  мертва молча. Движок сверяет планируемый адрес шлюза и адрес клиента с
-  состоянием других живых сессий (`pb_addr_conflict`) и **не адресует вторую**
-  сессию (первая поднятая сохраняет адрес): причина в лог, состояние
-  `addr.<сессия>` = conflict, строка в «Статусе». После устранения конфликта
-  нужен `reload`.
-* **Смешанные режимы** (одна сессия net30, другая net24/strict32) —
-  поддерживаются: L3-конфликта нет, пока адрес шлюза одной сессии не совпал с
-  адресом клиента другой (та же проверка `pb_addr_conflict`). Так выглядит и
-  автоматическая деградация отдельной сессии на net24. Один и тот же адрес
-  шлюза с разными масками (`.1/24` и `.1/30`) — две разные записи адреса:
-  `ifdown` одной сессии снимает только свою, чужая остаётся.
+* **Address cannot be mapped into /30** — last octet `…​.0` or `…​.3` modulo 4
+  (network address / broadcast address of its /30). Such an address cannot be assigned
+  to a client with a /30 mask, so the session **is served as net24** (degradation,
+  not rejection: otherwise a quarter of provider addresses would be left without
+  connectivity). The reason goes to the log, to `addr.<session>` state, and to
+  “Status”/`doctor`.
+* **Two sessions in one /30 block** (the provider assigned `…​.25` and `…​.26` to
+  different usernames): one session's gateway coincides with the other session's
+  client address — ARP conflict, the session silently dies. The engine compares the
+  planned gateway address and client address with the state of other active sessions
+  (`pb_addr_conflict`) and **does not address the second** session (the first session
+  established retains its address): the reason goes to the log, `addr.<session>` state
+  = conflict, and a line in “Status”. After resolving the conflict, `reload` is
+  required.
+* **Mixed modes** (one session net30, another net24/strict32) — supported: there is
+  no L3 conflict as long as one session's gateway address does not coincide with
+  another session's client address (the same `pb_addr_conflict` check). Automatic
+  degradation of an individual session to net24 also looks this way. The same gateway
+  address with different masks (`.1/24` and `.1/30`) represents two different address
+  entries: `ifdown` of one session removes only its own; the other remains.
 
-**Смена режима на живой сессии.** `reload`/«Save & Apply» → `pb_apply_all` →
-`pb_session_up` пересчитывает адрес по новому режиму: старый адрес шлюза (другая
-маска или другой адрес) снимается с моста, новый ставится, конфигурация dnsmasq
-перегенерируется, серверная аренда клиента сбрасывается. Уже выданную аренду
-клиент перевыпустит сам не позже срока `dhcp_lease` (по умолчанию 2m) — форсировать
-это DHCP-протоколом нельзя.
+**Changing the mode on a live session.** `reload`/“Save & Apply” → `pb_apply_all` →
+`pb_session_up` recalculates the address according to the new mode: the old gateway
+address (different mask or different address) is removed from the bridge, the new one
+is assigned, the dnsmasq configuration is regenerated, and the client's server-side
+lease is reset. The client itself renews an already issued lease no later than
+`dhcp_lease` (default 2m) — the DHCP protocol cannot force this.
 
-**Проверки.** `tests/pppoe-engine-test.sh` — T46 (расчёт блока для всех граничных
-октетов, адрес устройства /30 и маска в состоянии, выдача dnsmasq, граничные IP,
-смена режима на живой сессии с пересчётом аренды, две сессии net30, конфликт в
-одном /30-блоке, откат на net24, смешанные режимы); `tests/dhcp-netns-test.sh` —
-C8 (живой `udhcpc` в netns получает маску `255.255.255.252` и шлюз-соседа,
-маршрут по умолчанию идёт на этот шлюз, клиент пингует шлюз, устройство пингует
-клиента). Прогон 18.10.2026 на dnsmasq 2.93 (версия образа): 498 и 71 проверка,
-0 провалов.
+**Checks.** `tests/pppoe-engine-test.sh` — T46 (block calculation for all boundary
+octets, device /30 address and mask in state, dnsmasq assignment, boundary IPs, mode
+change on a live session with lease recalculation, two net30 sessions, conflict in one
+/30 block, fallback to net24, mixed modes); `tests/dhcp-netns-test.sh` — C8 (live
+`udhcpc` in netns receives mask `255.255.255.252` and the neighboring gateway, the
+default route points to that gateway, the client pings the gateway, and the device
+pings the client). Run of 18.10.2026 on dnsmasq 2.93 (image version): 498 and 71
+checks, 0 failures.
 
-`net24` — прежнее поведение: клиент получает IP сессии с маской /24 и видит всю
-провайдерскую /24 «своей» (соседей эмулирует `proxy_arp`, §10). Оставлен для
-совместимости: одна сессия может остаться на /24, пока остальные работают в
-net30.
+`net24` is the previous behavior: the client receives the session IP with a /24 mask
+and sees the entire provider /24 as its own (neighbors are emulated by `proxy_arp`,
+§10). It is retained for compatibility: one session can remain on /24 while the others
+operate in net30.
 
-`strict32` нужен там, где /24 доверять нельзя или она занята чужими адресами:
-клиенту выдаётся **ровно /32** (опция 1 = `255.255.255.255`), а маршрут по
-умолчанию приходит опциями 121 (RFC 3442) и 249 (MS) — обе ведут на
-`<IP/24>.1`, адрес устройства на клиентском мосту. Устройство продолжает
-занимать `<IP/24>.1/24` — оно нужно и как шлюз (клиент ARP-ит этот адрес), и как
-обратный connected-маршрут `X.0/24 dev br-lan` к клиенту. Опция 3 остаётся в
-выдаче: клиенты, игнорирующие 121/249, получат хотя бы адрес шлюза.
+`strict32` is needed where /24 cannot be trusted or is occupied by unrelated addresses:
+the client is assigned **exactly /32** (option 1 = `255.255.255.255`), and the default
+route arrives via options 121 (RFC 3442) and 249 (MS) — both point to `<IP/24>.1`, the
+device address on the client bridge. The device continues to claim `<IP/24>.1/24` — it
+is needed both as the gateway (the client ARPs for this address) and as the return
+connected route `X.0/24 dev br-lan` to the client. Option 3 remains in the assignment:
+clients that ignore 121/249 will at least receive the gateway address.
 
-Разбор вариантов на dnsmasq 2.93 (эмпирически, тем же бинарником, что в образе):
-диапазон с маской /32 dnsmasq принимает синтаксически, но аренду не отдаёт
-(«no address range available»); поэтому маска `dhcp-range` остаётся /24, а /32
-клиенту несёт опция 1 — она перекрывает маску диапазона. Опции 1/121/249
-выдаются через `dhcp-option-force`: клиент, не спросивший их в parameter request
-list (например, урезанные embedded-клиенты), иначе остался бы без маршрута по
-умолчанию — проверено с пустым PRL. Диапазон с маской /30 dnsmasq обслуживает
-штатно (проверено на 2.93 живым клиентом, C8).
+Analysis of the variants on dnsmasq 2.93 (empirically, using the same binary as in the
+image): dnsmasq syntactically accepts a range with a /32 mask but does not issue a
+lease (“no address range available”); therefore the `dhcp-range` mask remains /24,
+while option 1 carries /32 to the client — it overrides the range mask. Options
+1/121/249 are issued through `dhcp-option-force`: otherwise a client that did not
+request them in the parameter request list (for example, reduced embedded clients)
+would be left without a default route — verified with an empty PRL. dnsmasq serves a
+range with a /30 mask normally (verified on 2.93 with a live client, C8).
 
-Кто переваривает strict32: Linux-клиенты (`dhcpcd`, `systemd-networkd`,
-NetworkManager — понимают опцию 121 и сами ставят маршрут до шлюза «on-link») и
-свежие Windows (запрашивают 249). Клиенты, которые 121/249 не понимают,
-остаются с адресом /32 и опцией 3 и в сеть не выйдут; по ним ясности нет — карта
-S2-ДОП прямо оговаривает «старые Windows — не понимают; embedded — под вопросом»,
-поэтому режим и задаётся **на сессию** (`option addr_mode 'strict32'` в
-`config session`), а `settings.addr_mode` — режим по умолчанию для сессий, где он
-не задан. Реальные клиенты — в списке QA (§9.7).
+Clients that handle strict32: Linux clients (`dhcpcd`, `systemd-networkd`,
+NetworkManager — they understand option 121 and install the route to the gateway as
+“on-link” themselves) and recent Windows (they request 249). Clients that do not
+understand 121/249 are left with a /32 address and option 3 and will not get online;
+there is no clarity about them — the S2-ДОП work item explicitly states “old Windows —
+do not understand; embedded — questionable”, so the mode is set **per session**
+(`option addr_mode 'strict32'` in `config session`), while `settings.addr_mode` is the
+default mode for sessions where it is not set. Real clients are in the QA list (§9.7).
 
-Проверка на хосте: `tests/dhcp-netns-test.sh` (сценарий C6) — настоящий dnsmasq
-2.93 и `udhcpc` в netns: клиент получает `subnet=255.255.255.255`,
-`staticroutes=0.0.0.0/0 <шлюз>`, `msstaticroutes=0.0.0.0/0 <шлюз>`, опции 3/6/26
-и реально пингует шлюз; в `net24`-контроле тех же записей нет, а маска — /24.
+Host check: `tests/dhcp-netns-test.sh` (scenario C6) — real dnsmasq 2.93 and `udhcpc`
+in netns: the client receives `subnet=255.255.255.255`,
+`staticroutes=0.0.0.0/0 <gateway>`, `msstaticroutes=0.0.0.0/0 <gateway>`, options
+3/6/26, and actually pings the gateway; the `net24` control has none of those records,
+and the mask is /24.
 
-## 6. MSS-clamp
+## 6. MSS clamp
 
-Своя таблица (fw4 не трогаем, у зоны `wan` при этом ещё и `mtu_fix 1`):
+Dedicated table (fw4 is not touched; the `wan` zone also has `mtu_fix 1`):
 
 ```
 table inet pppoe_bridge {
@@ -517,623 +530,622 @@ table inet pppoe_bridge {
 }
 ```
 
-MSS — это полезная нагрузка **без** заголовков IP (20 байт) и TCP (20 байт),
-поэтому предел равен MTU туннеля − 40: при MTU 1492 это 1452 (значение считается
-из `settings.mtu`, при 1480 — 1440). Порог `gt` оставлен намеренно: поднимать
-MSS выше заявленного пиром нельзя, понижаем только слишком большой. Прежняя
-редакция правила (`gt 1492` / `set 1492`) была мертва для типового клиентского
-MSS 1460 (MTU 1500), а сработав — давала сегменты 1492+40 = 1532 > MTU туннеля.
+MSS is the payload **without** IP (20 bytes) and TCP (20 bytes) headers, so the limit
+equals tunnel MTU − 40: at MTU 1492 this is 1452 (the value is calculated from
+`settings.mtu`; at 1480 it is 1440). The `gt` threshold is intentional: MSS must not
+be raised above what the peer advertised; only an excessively large value is lowered.
+The previous version of the rule (`gt 1492` / `set 1492`) was dead for the typical
+client MSS 1460 (MTU 1500), and when it did fire, it produced segments of
+1492+40 = 1532 > tunnel MTU.
 
-Альтернатива `set rt mtu` (как в fw4 `zone-mssfix`: ядро `nft_rt.c` возвращает
-`mtu − 40` по маршруту) даёт то же значение, но зависит от таблицы маршрутизации
-в момент обработки; константа из `settings.mtu` детерминирована и совпадает с
-MTU, который движок ставит секциям `proto pppoe`. У зоны `wan` в fw4 остаётся
-`mtu_fix 1` (второй, независимый clamp) — своя таблица нужна как гарантия для
-устройств движка (`oifname = pppoe-*`) и не зависит от правок firewall.
-Таблица пересобирается целиком при каждом изменении состава сессий
-(идемпотентно). NAT/маскарадинга в таблице нет.
+The alternative `set rt mtu` (as in fw4 `zone-mssfix`: the kernel `nft_rt.c` returns
+`mtu − 40` according to the route) gives the same value but depends on the routing
+table at processing time; the constant from `settings.mtu` is deterministic and matches
+the MTU that the engine assigns to `proto pppoe` sections. The `wan` zone in fw4
+retains `mtu_fix 1` (a second, independent clamp) — the dedicated table is needed as a
+guarantee for engine devices (`oifname = pppoe-*`) and does not depend on firewall
+edits. The table is rebuilt in full whenever the session set changes (idempotently).
+There is no NAT/masquerading in the table.
 
-## 7. Отступления от буквы карты S2 (каждое — с доказательством)
+## 7. Deviations from the letter of the S2 work item (each with evidence)
 
-| Карта S2 | Сделано | Почему |
+| S2 work item | Implemented | Why |
 |---|---|---|
-| «SIGHUP dnsmasq» после генерации файла | перезапуск только инстанса `clients` (`/etc/init.d/dnsmasq stop|start clients`) и только при изменении содержимого | SIGHUP **не** перечитывает конфигурационные файлы (man dnsmasq 2.93: «SIGHUP does NOT re-read the configuration file»); перечитываются только `/etc/hosts`, `/etc/ethers`, `--addn-hosts`, `--dhcp-hostsfile/-dir`, `--dhcp-optsfile/-dir`. Диапазоны `dhcp-range` в hostsdir/optsdir не помещаются, поэтому перезапуск инстанса — единственный надёжный способ. Инстанс поднимается/опускается за ~0,3 с, mgmt-сегмент не затрагивается. |
-| «имя сессии — до 15 символов» | предел 9 символов (`pppoe-<имя>` ≤ 15 = IFNAMSIZ−1) | pppd 2.5.2 молча обрезает `ifname` через `strlcpy` (options.c: `req_ifname[IFNAMSIZ]`): устройство `pppoe-<длинное имя>` обрезается, `pb_apply_all` его не находит, а две длинные сессии схлопываются в одно имя (находка Ф5 ревью t_f110959e). Проверка — T15. |
-| «шлюз клиента = `<IP/24>.1`» | если провайдер выдал клиенту первый адрес /24 (`X.Y.Z.1`), шлюзом берётся `X.Y.Z.254` | иначе адрес устройства на `br-lan` совпал бы с адресом клиента из `dhcp-host`: ARP-конфликт, сессия мертва молча (находка Ф6). `.254` не может совпасть с адресом клиента; `dhcp-option 3`, статический ARP и правила маршрутизации берут шлюз из состояния сессии (уже параметризовано). Проверки — T16 и C5 в netns-тесте. |
-| «nft tcpmss clamp (MTU 1492)» | `tcp option maxseg size gt <MTU−40> … set <MTU−40>` (1452 при MTU 1492) | MSS — нагрузка без заголовков IP/TCP: прежнее «`gt 1492` / `set 1492`» не срабатывало для типового MSS 1460, а сработав, давало сегменты 1532 > MTU (находка Ф4). Подробно — п.6. Проверка — T19. |
-| опция 26 клиентам — зашита в `/etc/dnsmasq.clients.conf` | генерируется движком (`dhcp-option=26,$PB_MTU` из `settings.mtu`) | статический 1492 не поспевал за настройкой MTU 576..1500 (находка Ф8). Проверка — T17. |
-| «hotplug по имени интерфейса» | обработка только своих секций: `network.<имя>.pbridge=1` либо `proto=pppoe` | hotplug вызывается на ifup ЛЮБОГО интерфейса netifd: чужой интерфейс с именем сессии (например, админский static на `br-admin`) получал бы `addr flush` своих адресов, адрес шлюза на `br-lan` и правила маршрутизации (находка Ф2). Проверка — T13. |
-| `/tmp/dnsmasq.d/pppoe-bridge.conf` | `/tmp/dnsmasq.clients.d/pppoe-bridge.conf` | конф-каталог dnsmasq в OpenWrt — на инстанс (`/tmp/dnsmasq.<имя>.d`). Общий `/tmp/dnsmasq.d` означал бы, что `dhcp-ignore=#known` попадёт и в mgmt-инстанс, где у ПК нет `dhcp-host` — ПК перестал бы получать адрес. |
-| DHCP на br-lan в `/etc/config/dhcp` | там же, но инстансом `clients`; секции `config dhcp` привязаны `option instance` | секция `config dhcp 'lan'` с `ignore 1` из S1 (и любая секция без `instance`) применяется ко **всем** инстансам (`filter_dnsmasq()` в `dnsmasq.init`) — без привязки она выключила бы DHCP клиентского инстанса (`--no-dhcp-interface=br-lan`). Поэтому инстанс управления назван `mgmt` и секции привязаны к нему. |
-| «dhcp-ignore=#known» | `dhcp-ignore=#known` (как в карте) + `dhcp-range …,static` | `#` — отрицание тега в dnsmasq (полная форма `tag:!known`); проверено на 2.93: DISCOVER чужого MAC → `ignored`. Само по себе правило защиты слабее, чем отсутствие пула: диапазоны только `static`. |
-| «лиз 60с» | `2m` (эффективный минимум dnsmasq) | 60 с зажимается dnsmasq до 120 с — проверено эмпирически на 2.93. |
-| «holdoff: пауза перед повтором» | `option holdoff` доезжает до pppd, но каденцию повторов держит движок (`redial_*`, §2.1) | у pppd одна пауза на все случаи (`holdoff` действует только с `persist`), а нужно разное поведение при обрыве канала и при отказе аутентификации. `persist` не включаем: с ним pppd сам ретраит с фиксированным `holdoff`, netifd не видит падения и решение движка (в т.ч. `redial_auth_holdoff`) не срабатывает вовсе. |
-| «strict32: клиенту /32» | маска `dhcp-range` остаётся /24, /32 клиенту несёт опция 1 | dnsmasq 2.93 диапазон с маской /32 синтаксически принимает, но аренды по нему не выдаёт (проверено зондом); опция 1 перекрывает маску диапазона, а маски `dhcp-range`/опции 121/249 выдаются `force`, чтобы клиент без 121 в PRL не остался без маршрута. |
-| «обработчик hotplug проверен поведенчески» | wiring проверяется статически (T32), поведение — вызовами движка (T28–T30) и зондами | на хосте сборки нет netifd (и pppd-сессии поднять нечем), поэтому реальные события `ifdown/ifup-failed/free` проверить не на чем; склейка скрипта зафиксирована проверкой строк, решения движка — прогонами с моками ubus, а сами правила редиала выведены из исходников netifd/ppp.sh версий из образа. Реальный редиал — в списке QA (§9). |
-| генерация network «uci-defaults или hotplug» | `etc/uci-defaults/80-pppoe-bridge` (первый запуск) + `init.d` (загрузка, S18) + hotplug (события сессий) | uci-defaults выполняется только при первой загрузке; после правки конфигурации сессии должны раскладываться повторно, поэтому генерация живёт в init.d (boot/reload), а uci-defaults оставлен для сценария «SD-карта прошита с уже прописанными сессиями». |
-| `/etc/config/pppoe-bridge`: `config session 'wan1'..` | схема и шаблоны в файле + полный пример в `/etc/pppoe-bridge.example`; в поставке `session[]/binding[]` пусты | «свежее устройство без сессий» — состояние S1, его проверяет `build/validate_overlay.py` (`session[]/binding[] должны быть пусты`); устройство с пустым конфигом = управление без PPPoE. Сессии добавляет админ (vim) или LuCI (карта S3). |
-| клиентский порт — `eth1` (S1) | `lan` = мост `br-lan` с портом `eth1` | карта S2 говорит про `<IP/24>.1 на br-lan`; мост даёт стабильное имя устройства под адреса/ARP и запас для будущих портов; для будущего WiFi ничего не меняется (он идёт в mgmt, решение 13.10.2026 п.5). |
-| `build/` не трогать | изменён `build/verify_image.sh`: в список `OVL` добавлены новые файлы overlay, добавлены проверки `S18/K87pppoe-bridge` и режима `0755` для `etc/init.d/pppoe-bridge` | гарнесс сам требует «каждый файл из `files/` обязан быть в OVL, иначе проверка слепнет» — без этого приёмка образов S2/S5 падала бы. Логика сборки (`build.sh`, `config.seed`, патч DTS) не менялась: пакеты `ppp`, `ppp-mod-pppoe`, `ip-full`, `nftables-json`, `dnsmasq` уже в seed S1. |
+| “SIGHUP dnsmasq” after generating the file | restart only the `clients` instance (`/etc/init.d/dnsmasq stop|start clients`) and only when the contents change | SIGHUP does **not** re-read configuration files (man dnsmasq 2.93: “SIGHUP does NOT re-read the configuration file”); only `/etc/hosts`, `/etc/ethers`, `--addn-hosts`, `--dhcp-hostsfile/-dir`, `--dhcp-optsfile/-dir` are re-read. `dhcp-range` ranges cannot be placed in hostsdir/optsdir, so restarting the instance is the only reliable method. The instance starts/stops in ~0.3 s; the management segment is unaffected. |
+| “session name — up to 15 characters” | 9-character limit (`pppoe-<name>` ≤ 15 = IFNAMSIZ−1) | pppd 2.5.2 silently truncates `ifname` through `strlcpy` (options.c: `req_ifname[IFNAMSIZ]`): the `pppoe-<long name>` device is truncated, `pb_apply_all` cannot find it, and two long sessions collapse into one name (finding Ф5 of review t_f110959e). Check — T15. |
+| “client gateway = `<IP/24>.1`” | if the provider assigned the client the first address of the /24 (`X.Y.Z.1`), the gateway is `X.Y.Z.254` | otherwise the device address on `br-lan` would coincide with the client address from `dhcp-host`: ARP conflict, the session silently dies (finding Ф6). `.254` cannot coincide with the client address; `dhcp-option 3`, static ARP, and routing rules take the gateway from session state (already parameterized). Checks — T16 and C5 in the netns test. |
+| “nft tcpmss clamp (MTU 1492)” | `tcp option maxseg size gt <MTU−40> … set <MTU−40>` (1452 at MTU 1492) | MSS is payload without IP/TCP headers: the previous “`gt 1492` / `set 1492`” did not fire for the typical MSS 1460, and when it did fire, it produced segments of 1532 > MTU (finding Ф4). Details — item 6. Check — T19. |
+| option 26 for clients — hardcoded in `/etc/dnsmasq.clients.conf` | generated by the engine (`dhcp-option=26,$PB_MTU` from `settings.mtu`) | static 1492 did not track the MTU setting of 576..1500 (finding Ф8). Check — T17. |
+| “hotplug by interface name” | process only our own sections: `network.<name>.pbridge=1` or `proto=pppoe` | hotplug is called on ifup of ANY netifd interface: an unrelated interface with a session's name (for example, an administrator's static interface on `br-admin`) would have its addresses `addr flush`ed, would receive a gateway address on `br-lan`, and routing rules (finding Ф2). Check — T13. |
+| `/tmp/dnsmasq.d/pppoe-bridge.conf` | `/tmp/dnsmasq.clients.d/pppoe-bridge.conf` | the dnsmasq configuration directory in OpenWrt is per instance (`/tmp/dnsmasq.<name>.d`). A shared `/tmp/dnsmasq.d` would mean that `dhcp-ignore=#known` also reaches the mgmt instance, where the PC has no `dhcp-host` — the PC would stop receiving an address. |
+| DHCP on br-lan in `/etc/config/dhcp` | same file, but in the `clients` instance; `config dhcp` sections are bound with `option instance` | the `config dhcp 'lan'` section with `ignore 1` from S1 (and any section without `instance`) applies to **all** instances (`filter_dnsmasq()` in `dnsmasq.init`) — without binding, it would disable DHCP for the client instance (`--no-dhcp-interface=br-lan`). Therefore the management instance is named `mgmt` and sections are bound to it. |
+| “dhcp-ignore=#known” | `dhcp-ignore=#known` (as in the work item) + `dhcp-range …,static` | `#` is tag negation in dnsmasq (full form `tag:!known`); verified on 2.93: DISCOVER from an unrelated MAC → `ignored`. By itself, the protection rule is weaker than having no pool: ranges are `static` only. |
+| “lease 60s” | `2m` (effective dnsmasq minimum) | 60 s is clamped by dnsmasq to 120 s — verified empirically on 2.93. |
+| “holdoff: delay before retry” | `option holdoff` reaches pppd, but the engine controls retry cadence (`redial_*`, §2.1) | pppd has one delay for all cases (`holdoff` works only with `persist`), whereas different behavior is needed for a channel failure and an authentication failure. We do not enable `persist`: with it, pppd retries itself with a fixed `holdoff`, netifd does not see the failure, and the engine's decision (including `redial_auth_holdoff`) never takes effect. |
+| “strict32: client gets /32” | the `dhcp-range` mask remains /24; option 1 carries /32 to the client | dnsmasq 2.93 syntactically accepts a range with a /32 mask but issues no leases for it (verified by a probe); option 1 overrides the range mask, and the `dhcp-range` mask/options 121/249 are issued with `force` so that a client without 121 in the PRL is not left without a route. |
+| “hotplug handler verified behaviorally” | wiring is checked statically (T32), behavior — by engine calls (T28–T30) and probes | the build host has no netifd (and there is nothing with which to establish pppd sessions), so there is no way to check real `ifdown/ifup-failed/free` events; the script wiring is pinned down by string checks, engine decisions — by runs with ubus mocks, and the redial rules themselves are derived from the netifd/ppp.sh sources of the image versions. Real redial is in the QA list (§9). |
+| network generation “uci-defaults or hotplug” | `etc/uci-defaults/80-pppoe-bridge` (first run) + `init.d` (boot, S18) + hotplug (session events) | uci-defaults runs only on the first boot; after configuration edits, sessions must be rendered again, so generation lives in init.d (boot/reload), while uci-defaults is retained for the scenario “SD card flashed with sessions already configured”. |
+| `/etc/config/pppoe-bridge`: `config session 'wan1'..` | schema and templates in the file + complete example in `/etc/pppoe-bridge.example`; shipped `session[]/binding[]` are empty | “fresh device without sessions” is the S1 state, checked by `build/validate_overlay.py` (`session[]/binding[] должны быть пусты`); a device with an empty configuration = management without PPPoE. Sessions are added by the administrator (vim) or LuCI (S3 work item). |
+| client port — `eth1` (S1) | `lan` = bridge `br-lan` with port `eth1` | the S2 work item refers to `<IP/24>.1 on br-lan`; the bridge provides a stable device name for addresses/ARP and headroom for future ports; nothing changes for future WiFi (it goes to mgmt, decision of 13.10.2026, item 5). |
+| do not touch `build/` | `build/verify_image.sh` changed: new overlay files added to the `OVL` list, checks for `S18/K87pppoe-bridge` and mode `0755` for `etc/init.d/pppoe-bridge` added | the harness itself requires “every file from `files/` must be in OVL, otherwise the check goes blind” — without this, S2/S5 image acceptance would fail. Build logic (`build.sh`, `config.seed`, DTS patch) was not changed: packages `ppp`, `ppp-mod-pppoe`, `ip-full`, `nftables-json`, `dnsmasq` were already in the S1 seed. |
 
-## 8. Как проверено на хосте (без железа)
+## 8. Host checks (without hardware)
 
 ```sh
-tests/pppoe-engine-test.sh                    # логика движка на моках (uci/ip/nft/jsonfilter)
-sudo DNSMASQ=<dnsmasq> NFT=<nft> tests/dhcp-netns-test.sh   # поведение DHCP/nft на живых бинарях
+tests/pppoe-engine-test.sh                    # engine logic on mocks (uci/ip/nft/jsonfilter)
+sudo DNSMASQ=<dnsmasq> NFT=<nft> tests/dhcp-netns-test.sh   # DHCP/nft behavior on real binaries
 ```
 
-`pppoe-engine-test.sh` подменяет внешние команды обёртками `pb_run_*`
-(моками с сохранением состояния), поэтому проверяется именно логика движка, а
-не заглушки: генерация секций `network` по включённым сессиям и её
-идемпотентность, зона `wan`, правила/адреса/ARP на `ifup`, **двойной ifup без
-дублей** (критерий приёмки), выдача строго по MAC, смена IP (правила обновлены,
-аренда сброшена), полная чистка на `ifdown`, отсутствие NAT, `sh -n` и
-shellcheck. Дополнительно (находки ревью t_f110959e) — T12 логин/пароль с `|` и
-кавычкой проходят в `network` без искажений, T13 чужой интерфейс с именем сессии
-не обрабатывается, T14 сдвиг индексов не сносит правила выжившей сессии, T15
-предел имени (IFNAMSIZ), T16 IP `…​.1` → шлюз `…​.254`, T17 опция 26 из
-`settings.mtu`, T18 невалидные DNS отброшены, T19 MSS = MTU−40, T20 уникальные
-временные файлы (`.$$`). Ре-ревью t_b6ce6e7a добавило три сторожа: T21 — потеря
-state-файла сессии не сносит правило и маршрут ЧУЖОЙ живой сессии (гонка
-hotplug), T22 — смена IP внутри той же /24 не оставляет на мосту прежний адрес
-шлюза `…​.254` (и не снимает адрес соседа; тот же инвариант проверяется на
-`ifdown`), T23 — адрес `…​.255` (broadcast /24) отбраковывается.
+`pppoe-engine-test.sh` replaces external commands with `pb_run_*` wrappers (mocks with
+saved state), so it checks the engine logic itself rather than stubs: generation of
+`network` sections for enabled sessions and its idempotency, the `wan` zone,
+rules/addresses/ARP on `ifup`, **double ifup without duplicates** (acceptance
+criterion), assignment strictly by MAC, IP change (rules updated, lease reset), full
+cleanup on `ifdown`, absence of NAT, `sh -n`, and shellcheck. Additionally (findings of
+review t_f110959e) — T12: username/password containing `|` and a quote pass into
+`network` without distortion; T13: an unrelated interface with a session's name is not
+processed; T14: index shifting does not destroy the surviving session's rules; T15:
+name limit (IFNAMSIZ); T16: IP `…​.1` → gateway `…​.254`; T17: option 26 from
+`settings.mtu`; T18: invalid DNS rejected; T19: MSS = MTU−40; T20: unique temporary
+files (`.$$`). Re-review t_b6ce6e7a added three guards: T21 — loss of a session state
+file does not destroy the rule and route of ANOTHER active session (hotplug race);
+T22 — an IP change within the same /24 does not leave the previous gateway address
+`…​.254` on the bridge (and does not remove the neighbor's address; the same invariant
+is checked on `ifdown`); T23 — address `…​.255` (/24 broadcast) is rejected.
 
-Карта S2-ДОП добавила T24–T32: T24 — `addr_mode` (в выдаче нет опций /32) и
-отбраковка мусорного значения с сообщением в лог; T25 — `strict32`: опция 1 =
-`255.255.255.255`, 121 и 249 ведут на шлюз сессии (и на
-`…​.254`, когда IP клиента `…​.1`), опция 3 и DNS на месте, маска `dhcp-range`
-остаётся /24; T26 — `session.addr_mode` переопределяет `settings.addr_mode` в обе
-стороны, включая секцию с `option name`; T27 — секция сети несёт
-`keepalive '<failure> <interval>'` (и проверка, что `ppp.sh` превратит это в
-`lcp-echo-interval 20 lcp-echo-failure 5`), `authfail 1`, `holdoff`; T28–T30 —
-редиал: пауза при отказе аутентификации, подавление автоподъёма (`ifdown`),
-живой таймер поднимает сессию ровно один раз, всплеск hotplug не сдвигает срок,
-отказ аутентификации продлевает уже назначенную паузу, рост паузы ×2 до
-`redial_max_holdoff`, `USER_REQUEST` и уже поднятая сессия повтора не получают,
-выключение сессии и `stop` снимают паузу и глушат таймер; T31 — `status`;
-T32 — случай «netifd не принял вызов набора» (сессия не теряется, повтор
-назначается заново); T33 — склейка hotplug с движком.
+The S2-ДОП work item added T24–T32: T24 — `addr_mode` (no /32 options in the
+assignment) and rejection of an invalid value with a log message; T25 — `strict32`:
+option 1 = `255.255.255.255`, 121 and 249 point to the session gateway (and to `…​.254`
+when the client IP is `…​.1`), option 3 and DNS are present, and the `dhcp-range` mask
+remains /24; T26 — `session.addr_mode` overrides `settings.addr_mode` in both
+directions, including a section with `option name`; T27 — the network section carries
+`keepalive '<failure> <interval>'` (with a check that `ppp.sh` turns this into
+`lcp-echo-interval 20 lcp-echo-failure 5`), `authfail 1`, `holdoff`; T28–T30 — redial:
+delay on authentication failure, suppression of automatic setup (`ifdown`), a live
+timer brings up the session exactly once, a hotplug burst does not move the deadline,
+authentication failure extends an already scheduled delay, delay growth ×2 up to
+`redial_max_holdoff`, `USER_REQUEST` and an already established session receive no
+retry, disabling a session and `stop` cancel the delay and kill the timer; T31 —
+`status`; T32 — the case “netifd did not accept the dial request” (the session is not
+lost, the retry is scheduled again); T33 — hotplug-to-engine wiring.
 
-Карта S13 добавила T46 (режим net30): расчёт /30-блока для всех граничных
-октетов (`…​.24` и `…​.27` не раскладываются, `…​.25` → шлюз `…​.26`, `…​.26` →
-шлюз `…​.25`, `…​.1` → `…​.2`, `…​.254` → `…​.253`), адрес устройства `/30` и
-`PB_ST_PLEN` в состоянии, диапазон `/30` и шлюз-сосед в выдаче dnsmasq (опции
-1/121/249 не навязываются), граничный IP клиента, новый IP после набора (прежний
-/30 снят, аренда сброшена), смена режима на живой сессии (`reload`: `…​.1/24` →
-`…​.1/30`, dnsmasq перезапущен, аренда сброшена), две сессии net30 одновременно,
-две сессии в ОДНОМ /30-блоке (вторая не адресуется, причина в логе и статусе),
-откат на net24 для адреса `…​.100`, смешанные режимы (net30 + net24 на одном
-устройстве), один адрес шлюза с разными масками (`.1/24` и `.1/30`: `ifdown`
-снимает только свою запись).
+The S13 work item added T46 (net30 mode): /30 block calculation for all boundary
+octets (`…​.24` and `…​.27` cannot be mapped, `…​.25` → gateway `…​.26`, `…​.26` →
+gateway `…​.25`, `…​.1` → `…​.2`, `…​.254` → `…​.253`), device address `/30` and
+`PB_ST_PLEN` in state, `/30` range and neighboring gateway in the dnsmasq assignment
+(options 1/121/249 are not forced), boundary client IP, new IP after dialing (previous
+/30 removed, lease reset), mode change on a live session (`reload`: `…​.1/24` →
+`…​.1/30`, dnsmasq restarted, lease reset), two net30 sessions simultaneously, two
+sessions in the SAME /30 block (the second is not addressed, reason in log and status),
+fallback to net24 for address `…​.100`, mixed modes (net30 + net24 on one device), and
+one gateway address with different masks (`.1/24` and `.1/30`: `ifdown` removes only
+its own entry).
 
-Карта S16 добавила T47–T50 (флап WAN): T47 — генерация `option holdoff` со
-сдвигом по номеру сессии (`holdoff + (i−1)×redial_stagger`), пересчёт номеров
-при выключении сессии (как `table`/`pref`), `stagger 0` — без сдвига, начальная
-пауза ограничена `redial_max_holdoff`, рост ×2 от паузы своей сессии, auth-пауза
-тоже со сдвигом; T48 — имитация флапа `eth0` на моке netifd: четыре сессии
-падают разом с РАЗНЫМИ паузами, автоподъём подавлен у всех, по возвращении
-carrier каждая набирает ровно один раз в свой срок, никто не потерян (правила и
-выдачи DHCP всех четырёх), сторож релея таблицу за флап не теряет; T49 — смена
-IP после редиала (регрессия S2): правило, ARP, выдача DHCP и правило входящих
-следуют за новым адресом, аренда сброшена; T50 — отрицательный контроль:
-`stagger 0` выключает сдвиг, мусор в настройке даёт умолчание и запись в лог,
-неизвестная сессия считается как первая, сессии не набирают раньше своей паузы,
-auth-пауза сдвигом не сокращается.
+The S16 work item added T47–T50 (WAN flap): T47 — generation of `option holdoff` with
+a stagger by session number (`holdoff + (i−1)×redial_stagger`), number recalculation
+when a session is disabled (like `table`/`pref`), `stagger 0` — no stagger, initial
+delay limited by `redial_max_holdoff`, growth ×2 from the session's own delay, auth
+delay also staggered; T48 — simulation of an `eth0` flap on a netifd mock: four
+sessions fail together with DIFFERENT delays, automatic setup is suppressed for all,
+and after carrier returns each dials exactly once at its own deadline, none is lost
+(rules and DHCP assignments of all four), and the relay guard does not lose its table
+during the flap; T49 — IP change after redial (S2 regression): the rule, ARP, DHCP
+assignment, and inbound rule follow the new address, and the lease is reset; T50 —
+negative control: `stagger 0` disables the stagger, an invalid setting produces the
+default and a log entry, an unknown session is treated as the first, sessions do not
+dial before their delay, and the auth delay is not shortened by the stagger.
 
-Прогон 19.10.2026 (карта S16): **572 проверки, 0 провалов** — прежние 522
-проверки S14+S15 плюс T47–T50 (флап WAN: сдвиг holdoff, имитация падения
-`eth0`, смена IP после редиала, отрицательный контроль); `shellcheck` и `sh -n`
-по overlay — без замечаний. Негативный контроль S16: подмена `pb_redial_base`
-(база без `(i−1)×redial_stagger`, т.е. прежнее поведение) валит **16
-проверок** в T47/T48/T50 (holdoff'ы не разнесены, паузы при флапе совпали,
-auth-сдвиг пропал, сессии набирают раньше своей паузы) — сторожа способны
-краснеть.
+Run of 19.10.2026 (S16 work item): **572 checks, 0 failures** — the previous 522
+checks of S14+S15 plus T47–T50 (WAN flap: holdoff staggering, simulated `eth0` failure,
+IP change after redial, negative control); `shellcheck` and `sh -n` over the overlay —
+no findings. S16 negative control: replacing `pb_redial_base` (base without
+`(i−1)×redial_stagger`, i.e. previous behavior) fails **16 checks** in T47/T48/T50
+(holdoffs are not staggered, delays during a flap coincide, auth stagger disappears,
+sessions dial before their delay) — the guards can go red.
 
-Карта S18 добавила T52–T54 («залипшая» сессия BRAS после обрыва канала): T52 —
-контекст отказа (работавшая сессия → обрыв → отказ аутентификации) даёт короткую
-паузу `redial_stale_holdoff` вместо auth-паузы, лестница ×2 упирается в
-`redial_auth_holdoff`, успешный подъём снимает подозрение, автоподъём подавлен;
-T53 — отрицательный контроль: сессия ни разу не работала, пароль правили после
-обрыва, разрыв старше `redial_stale_window`, остановка по `USER_REQUEST`, мусор
-в настройках → полная auth-пауза и умолчания с записью в лог; T54 — флап двух
-сессий: короткие паузы со сдвигом, пометка в `status`/`doctor`, набор ровно по
-одному разу, `stop` движка снимает состояние S18.
+The S18 work item added T52–T54 (“stale” BRAS session after a channel failure): T52 —
+failure context (working session → failure → authentication failure) produces the
+short `redial_stale_holdoff` delay instead of the auth delay, the ×2 ladder stops at
+`redial_auth_holdoff`, successful setup clears the suspicion, and automatic setup is
+suppressed; T53 — negative control: the session has never worked, the password was
+edited after the failure, the failure is older than `redial_stale_window`, stop via
+`USER_REQUEST`, invalid settings → full auth delay and defaults with a log entry;
+T54 — flap of two sessions: short delays with staggering, marker in `status`/`doctor`,
+dial exactly once each, and engine `stop` removes S18 state.
 
-Прогон 20.10.2026 (карта S18): **641 проверка, 0 провалов**
-(`tests/pppoe-engine-test.sh`); рядом — `tests/procd-doctor-test.sh` 119/0 и
-`tests/luci-app-test.sh` 180/0 (в нём же сверка pot с исходниками), `sh -n` +
-`shellcheck -S warning` по `common.sh` и тесту — без замечаний,
-`build/validate_overlay.py files/etc/config` — OK (поставка конфига с новыми
-опциями разбирается, `session[]`/`binding[]` пусты); netns-сюиты на этом же
-дереве: `tests/spoof-netns-test.sh` 30/0, `tests/relay-netns-test.sh` 20/0,
-`tests/dhcp-netns-test.sh` и `tests/lan-flap-netns-test.sh` пропущены (в дереве
-нет собранного бинарника dnsmasq — они гоняются на образе после сборки). Отрицательный контроль S18:
-отключить проверку `pb_stale_suspect` в `pb_redial_schedule` (прежнее поведение) —
-падают **10 проверок** в T52/T54 (короткой паузы и лестницы нет, пометки в
-`status`/`doctor` нет), а T53 остаётся зелёным: он проверяет как раз случаи, где
-короткой паузы быть НЕ должно, поэтому сторожа различают «подозрение сработало»
-и «подозрения нет», а не натягивают ответ.
+Run of 20.10.2026 (S18 work item): **641 checks, 0 failures**
+(`tests/pppoe-engine-test.sh`); alongside it — `tests/procd-doctor-test.sh` 119/0 and
+`tests/luci-app-test.sh` 180/0 (including comparison of pot with sources), `sh -n` +
+`shellcheck -S warning` over `common.sh` and the test — no findings,
+`build/validate_overlay.py files/etc/config` — OK (the shipped configuration with the
+new options parses, `session[]`/`binding[]` are empty); netns suites on the same tree:
+`tests/spoof-netns-test.sh` 30/0, `tests/relay-netns-test.sh` 20/0,
+`tests/dhcp-netns-test.sh` and `tests/lan-flap-netns-test.sh` skipped (the tree has no
+built dnsmasq binary — they are run on the image after the build). S18 negative
+control: disable the `pb_stale_suspect` check in `pb_redial_schedule` (previous
+behavior) — **10 checks** fail in T52/T54 (no short delay or ladder, no marker in
+`status`/`doctor`), while T53 remains green: it checks precisely the cases where there
+must be NO short delay, so the guards distinguish “suspicion triggered” from “no
+suspicion” rather than stretching the answer.
 
-Прогон 18.10.2026: **498 проверок, 0 провалов** (`shellcheck 0.10.0 -x -S
-warning` по всем скриптам overlay — 0 замечаний, `sh -n` busybox). Негативный
-контроль (карта S2-ДОП): те же проверки на голове `2fd44e9` (код до этой карты)
-дают **67 провалов / 256** — сторожа способны краснеть. В карте S13 негативный
-контроль сделан на двух подменах: дефолт `net24` вместо `net30` в
-`files/etc/config/pppoe-bridge` валит `build/validate_overlay.py`, а подмена
-выбора шлюза в `pb_net30` (всегда первый рабочий адрес блока) валит **12
-проверок T46** (шлюз, адрес на мосту, опция 3, «Статус»).
+Run of 18.10.2026: **498 checks, 0 failures** (`shellcheck 0.10.0 -x -S warning` over
+all overlay scripts — 0 findings, `sh -n` busybox). Negative control (S2-ДОП work
+item): the same checks on head `2fd44e9` (code before that work item) produce **67
+failures / 256** — the guards can go red. In the S13 work item, negative control used
+two replacements: default `net24` instead of `net30` in
+`files/etc/config/pppoe-bridge` fails `build/validate_overlay.py`, and replacing the
+gateway selection in `pb_net30` (always the first usable address of the block) fails
+**12 T46 checks** (gateway, address on the bridge, option 3, “Status”).
 
-`dhcp-netns-test.sh` берёт конфигурацию, сгенерированную самим движком, и
-поднимает на хосте реальный `dnsmasq` (2.93 — версия образа, собирается из
-`dl/dnsmasq-2.93.tar.xz`) с клиентом `udhcpc` в отдельном netns, а скрипт
-MSS-clamp проверяет реальный `nft -c`. Прогон 18.10.2026: **71 проверка,
-0 провалов** — привязанный MAC получает ровно IP сессии с опциями 3/6/26,
-лиз 2m, чужой MAC `ignored`, повторная аренда даёт тот же адрес, две сессии
-в разных /24 на одном мосту обслуживаются каждая в своей подсети (клиент
-wan2 получает 203.0.113.9 со шлюзом 203.0.113.1 и DNS своей сессии), а клиент с
-IP `192.0.2.1` (последний октет 1) получает шлюзом `192.0.2.254` — адрес
-устройства, а не свой (C5). Сценарий C6 (карта S2-ДОП) переключает движок в
-`strict32`, перезапускает инстанс dnsmasq (как это делает движок на устройстве) и
-проверяет на живом протоколе: `subnet=255.255.255.255`, `staticroutes` и
-`msstaticroutes` = `0.0.0.0/0 <шлюз>`, опции 3/6/26 на месте, клиент с /32 и
-маршрутом через шлюз реально видит шлюз (`ping`), а клиент с IP `…​.1` получает
-маршрут на `…​.254`; в net24-контроле (C1) маска /24 и записей 121/249 нет.
-Сценарий C8 (карта S13) переключает движок в `net30`: настоящий dnsmasq 2.93
-обслуживает диапазон `/30` (static), живой `udhcpc` получает
-`subnet=255.255.255.252` и `router=…​.6` (второй рабочий адрес блока, а не
-адрес клиента), маршрут по умолчанию идёт на этот шлюз, клиент пингует шлюз, а
-устройство пингует клиента по его адресу в `/30` — выдача применима в обе
-стороны. Сценарии C1–C7 (контроль net24) задают `addr_mode` явно: в поставке
-умолчание — `net30`.
+`dhcp-netns-test.sh` takes the configuration generated by the engine itself and starts
+real `dnsmasq` on the host (2.93 — the image version, built from
+`dl/dnsmasq-2.93.tar.xz`) with a `udhcpc` client in a separate netns, while the MSS
+clamp script checks real `nft -c`. Run of 18.10.2026: **71 checks, 0 failures** — the
+bound MAC receives exactly the session IP with options 3/6/26, a 2m lease; an
+unrelated MAC is `ignored`; a repeated lease gives the same address; two sessions in
+different /24s on one bridge are each served in their own subnet (the wan2 client
+receives 203.0.113.9 with gateway 203.0.113.1 and its session DNS); and the client with
+IP `192.0.2.1` (last octet 1) receives gateway `192.0.2.254` — the device address, not
+its own (C5). Scenario C6 (S2-ДОП work item) switches the engine to `strict32`,
+restarts the dnsmasq instance (as the engine does on the device), and checks the live
+protocol: `subnet=255.255.255.255`, `staticroutes` and `msstaticroutes` =
+`0.0.0.0/0 <gateway>`, options 3/6/26 are present, a client with /32 and a route via
+the gateway can actually see the gateway (`ping`), and a client with IP `…​.1`
+receives a route to `…​.254`; in the net24 control (C1), the mask is /24 and there are
+no 121/249 records. Scenario C8 (S13 work item) switches the engine to `net30`: real
+dnsmasq 2.93 serves the `/30` range (static), live `udhcpc` receives
+`subnet=255.255.255.252` and `router=…​.6` (the second usable address of the block,
+not the client address), the default route points to that gateway, the client pings
+the gateway, and the device pings the client at its address in the `/30` — the
+assignment works in both directions. Scenarios C1–C7 (net24 control) set `addr_mode`
+explicitly: the shipped default is `net30`.
 
-Образ с движком собран и проверен тем же гарнессом (пересборка 14.10.2026 после
-карты S2-ДОП, `build/build.sh all`):
+The image with the engine was built and checked with the same harness (rebuild of
+14.10.2026 after the S2-ДОП work item, `build/build.sh all`):
 `build/out/openwrt-rockchip-armv8-friendlyarm_nanopi-r2s-squashfs-sysupgrade.img.gz`,
 sha256 `bf4fb421fdb8b7055384de586450752aa3134c79d774424c4cd64529c4649561`,
-`build/verify_image.sh` — «все проверки пройдены» (57 проверок, 0 провалов): все
-файлы overlay совпадают с `files/` побайтово и по режимам (в т.ч.
-`usr/lib/pppoe-bridge/common.sh` — текущая редакция с редиалом и `addr_mode`),
-симлинки `etc/rc.d/S18pppoe-bridge` и `K87pppoe-bridge` на месте, DTS-патч в FIT
-(`usb@ff580000` — `peripheral`) и состав пакетов — как в S1. Предыдущие образы:
-`7a653e32…` и `d18690b9…` — до этого изменения overlay (первый — промежуточный
-прогон пересборки, второй относился к голове `2fd44e9` карты S2-ФИКС-2), ещё
-раньше `38f43311…` — к голове `577fe14`.
+`build/verify_image.sh` — “все проверки пройдены” (57 checks, 0 failures): all overlay
+files match `files/` byte-for-byte and by mode (including
+`usr/lib/pppoe-bridge/common.sh` — the current version with redial and `addr_mode`),
+symlinks `etc/rc.d/S18pppoe-bridge` and `K87pppoe-bridge` are present, the DTS patch is
+in FIT (`usb@ff580000` — `peripheral`), and the package set is as in S1. Previous
+images: `7a653e32…` and `d18690b9…` — before this overlay change (the first was an
+intermediate rebuild run, the second corresponded to head `2fd44e9` of the S2-ФИКС-2
+work item); even earlier, `38f43311…` corresponded to head `577fe14`.
 
-## 9. Что осталось проверить на железе (QA/S5)
+## 9. What remains to be checked on hardware (QA/S5)
 
-1. BRAS провайдера: пускает ли N одновременных сессий на линию/MAC
-   (риск из `landscape.md` п.3.0).
-2. Реальные клиенты (Windows/Linux/роутер): DHCP, приём входящих соединений,
-   MTU/PMTU, «соседи» провайдерской /24 через `proxy_arp`.
-3. Редиал: смена IP от провайдера → клиент получает новый адрес за ≤30 с,
-   в логах нет дублей правил (`/etc/init.d/pppoe-bridge status`, `ip rule show`).
-4. Выключение одной сессии при второй работающей: /24 второй сессии не теряет
-   адрес, зона firewall обновляется.
-5. MSS-clamp на живом туннеле (в тестах проверен только синтаксис/принятие
-   ядром).
-6. Стенд «2–4 сессии + коммутатор» целиком (S5 — приёмка образа).
-7. `strict32` на реальных клиентах (карта S2-ДОП): Linux (dhcpcd/systemd-
-   networkd/NetworkManager), Windows 10/11, «старые» Windows, роутер-клиент и
-   один embedded-клиент — проверять, что клиент получил /32 и маршрут
-   (121/249), что он видит шлюз и внешние адреса, и что смешанный режим
-   (одна сессия в `net24`, другая в `strict32`) обслуживается корректно.
-8. Отказ аутентификации на живом BRAS: неверный пароль → сессия не набирается
-   чаще, чем раз в `redial_auth_holdoff` (в syslog устройства нет потока
-   PAP/CHAP-попыток), в `status` видна строка «пауза … причина auth»; после
-   исправления пароля `/etc/init.d/pppoe-bridge reload` набирает номер сразу,
-   не дожидаясь паузы.
-9. Обрыв канала провайдером: повтор по таймеру (в `status` строка «пауза»),
-   пауза растёт ×2 до `redial_max_holdoff`, клиент возвращается без ручных
-   действий; LCP-эхо при `lcp_echo_interval`/`lcp_echo_failure` не рвёт живой
-   канал (сверить с реальным поведением BRAS: некоторые шейперы режут эхо).
-10. `net30` на реальных клиентах (карта S13, режим по умолчанию): macOS
-    (основной клиент) и Windows — клиент получает маску `255.255.255.252` и
-    шлюз-соседа, видит шлюз и внешние адреса, а соседи по провайдерской /24
-    доступны через шлюз (в net24 они были мертвы); смена режима на живой сессии
-    подхватывается клиентом не позже срока аренды; два /30 на одном мосту не
-    мешают друг другу; адрес `…​.0/…​.3` по модулю 4 обслуживается как net24
-    (строка в «Статусе»).
+1. Provider BRAS: whether it allows N simultaneous sessions per line/MAC
+   (risk from `landscape.md`, item 3.0).
+2. Real clients (Windows/Linux/router): DHCP, acceptance of inbound connections,
+   MTU/PMTU, provider /24 “neighbors” through `proxy_arp`.
+3. Redial: IP change from the provider → client receives the new address within ≤30 s,
+   logs contain no duplicate rules (`/etc/init.d/pppoe-bridge status`, `ip rule show`).
+4. Disabling one session while the second is running: the second session's /24 does not
+   lose its address, and the firewall zone is updated.
+5. MSS clamp on a live tunnel (only syntax/kernel acceptance has been checked in
+   tests).
+6. Complete “2–4 sessions + switch” test bench (S5 — image acceptance).
+7. `strict32` on real clients (S2-ДОП work item): Linux (dhcpcd/systemd-
+   networkd/NetworkManager), Windows 10/11, “old” Windows, a router client, and one
+   embedded client — check that the client receives /32 and the route (121/249), that
+   it sees the gateway and external addresses, and that mixed mode (one session in
+   `net24`, another in `strict32`) is served correctly.
+8. Authentication failure on a live BRAS: incorrect password → the session does not
+   dial more often than once per `redial_auth_holdoff` (the device syslog has no stream
+   of PAP/CHAP attempts), and `status` shows the line “пауза … причина auth”; after
+   correcting the password, `/etc/init.d/pppoe-bridge reload` dials immediately without
+   waiting for the delay.
+9. Channel failure by the provider: retry on a timer (`status` shows a “пауза” line),
+   delay grows ×2 up to `redial_max_holdoff`, and the client returns without manual
+   action; LCP echo with `lcp_echo_interval`/`lcp_echo_failure` does not break a live
+   channel (compare with actual BRAS behavior: some shapers drop echo).
+10. `net30` on real clients (S13 work item, default mode): macOS (primary client) and
+    Windows — the client receives mask `255.255.255.252` and the neighboring gateway,
+    sees the gateway and external addresses, and neighbors in the provider /24 are
+    reachable through the gateway (in net24 they were dead); a mode change on a live
+    session is picked up by the client no later than the lease expiry; two /30s on one
+    bridge do not interfere with each other; address `…​.0/…​.3` modulo 4 is served as
+    net24 (line in “Status”).
 
-## 10. Границы
+## 10. Limitations
 
-* Модель адресации — на сессию (§5.1): `net30` (умолчание, карта S13) — клиент
-  получает /30, устройство занимает второй рабочий адрес блока; `net24` —
-  прежняя /24 со шлюзом `<IP/24>.1`; `strict32` — /32 + маршрут 121/249. Расчёт
-  живёт в одной функции `pb_addr_plan` (внутри — `pb_net30`/`pb_net24`), ею
-  пользуются и подъём сессии, и генератор dnsmasq. Провайдерские подсети с
-  другой маской (не производные /24) потребуют доработки. Совпадение адреса
-  устройства с адресом клиента исключено: при IP `X.Y.Z.1` в net24 шлюзом
-  берётся `X.Y.Z.254` (п.7), в net30 — второй рабочий адрес блока. Если адрес
-  шлюза одной сессии совпал с адресом клиента другой (в том числе две сессии в
-  одном /30-блоке), конфликт ловится `pb_addr_conflict`: вторая сессия не
-  адресуется, причина — в логе/статусе (§5.1).
-* Внутренние форматы движка (`.sessions.gen`, файлы состояния) разделяются TAB —
-  управляющие символы в логине/пароле не поддержаны (в реквизитах PPPoE не
-  встречаются; кавычка и `|` — поддержаны, см. п.4).
-* Адрес сессии с последним октетом `0` (адрес сети /24) и `255` (broadcast /24)
-  не раскладывается в /24: клиент с таким адресом работать не может (сам себе
-  широковещательный), поэтому сессия не поднимается с сообщением в syslog, а её
-  запись не попадает в конфигурацию DHCP клиентского сегмента — иначе пустой
-  `dhcp-range` сломал бы DHCP всем клиентам (заметка ре-ревью t_b6ce6e7a,
-  проверка — T23). Провайдер таких адресов не выдаёт; случай вырожденный. В
-  net30 к ним добавляются адреса `…​.0`/`…​.3` по модулю 4 (адрес сети /
-  широковещательный адрес своего /30): сессия не отказывает, а обслуживается
-  как net24 (деградация, §5.1).
-* `proxy_arp` на клиентском мосту эмулирует «общую /24» (клиент видит соседей
-  on-link). **Умолчание — `0`**: с включённым `proxy_arp` устройство отвечает на
-  ARP чужих адресов провайдерской /24 и клиент (macOS) решает, что выданный ему
-  адрес занят, — DHCPDECLINE-цикл, клиент остаётся без адреса (живая приёмка
-  15.10.2026, docs/troubleshooting.md). Включать только осознанно
-  (`option proxy_arp '1'`). В режиме `net30` клиент видит on-link только свой
-  /30 (себя и шлюз), в `strict32` — только собственный адрес — «соседей» провайдерской /24 он не
-  увидит вовсе (это и есть цена строгого режима); шлюз `<IP/24>.1` лежит вне
-  клиентской /32, поэтому маршрут до него ставит сам клиентский DHCP-стек
-  (dhcpcd/systemd-networkd — «on-link», Windows — по опции 249). Клиент, который
-  не понимает 121/249, останется с адресом /32 и опцией 3 — работать не будет:
-  таких клиентов надо оставлять на `net24` (режим задаётся на сессию).
-* Паузы повтора (§2.1) и счётчик неудач живут в `/tmp` и не переживают
-  перезагрузку: после ребута netifd поднимает сессии штатно, а неверный пароль
-  снова упирается в `redial_auth_holdoff`. Пока идёт пауза, автоподъём сессии
-  подавлен (`autostart=false` в netifd) — если админу нужен номер прямо сейчас,
-  это `reload`/`apply` движка (или `ifup <сессия>` вручную).
-* Трафик mgmt-сегмента в сессии не маршрутизируется (решение 13.10.2026 п.4):
-  форвардинг есть только `lan→wan`.
-* Устройство поднимает N сессий и получает default route в main-таблице
-  (штатное поведение netifd) — это трафик самого устройства (NTP), клиентов
-  он не касается: их маршрутизация в отдельных таблицах 100+N.
+* The addressing model is per session (§5.1): `net30` (default, S13 work item) — the
+  client receives /30, and the device claims the second usable address of the block;
+  `net24` — the previous /24 with gateway `<IP/24>.1`; `strict32` — /32 + route
+  121/249. Calculation lives in one function, `pb_addr_plan` (internally —
+  `pb_net30`/`pb_net24`), used by both session setup and the dnsmasq generator.
+  Provider subnets with another mask (not derived from /24) will require further work.
+  Coincidence of the device address with the client address is prevented: for IP
+  `X.Y.Z.1` in net24, the gateway is `X.Y.Z.254` (item 7); in net30, it is the second
+  usable address of the block. If one session's gateway address coincides with another
+  session's client address (including two sessions in one /30 block), the conflict is
+  caught by `pb_addr_conflict`: the second session is not addressed, and the reason is
+  in the log/status (§5.1).
+* The engine's internal formats (`.sessions.gen`, state files) are TAB-separated —
+  control characters in the username/password are not supported (they do not occur in
+  PPPoE credentials; quote and `|` are supported, see item 4).
+* A session address with last octet `0` (/24 network address) or `255` (/24 broadcast)
+  cannot be mapped into /24: a client with such an address cannot work (it is its own
+  broadcast), so the session is not established, a message is written to syslog, and
+  its record does not enter the client-segment DHCP configuration — otherwise an empty
+  `dhcp-range` would break DHCP for all clients (re-review note t_b6ce6e7a, check T23).
+  The provider does not assign such addresses; this is a degenerate case. In net30,
+  addresses `…​.0`/`…​.3` modulo 4 are added to them (network address / broadcast
+  address of their /30): the session is not rejected but served as net24 (degradation,
+  §5.1).
+* `proxy_arp` on the client bridge emulates a “shared /24” (the client sees neighbors
+  on-link). **Default is `0`**: with `proxy_arp` enabled, the device answers ARP for
+  other addresses in the provider /24, and the client (macOS) decides that its assigned
+  address is occupied — a DHCPDECLINE loop, leaving the client without an address
+  (on-device acceptance 15.10.2026, `docs/troubleshooting.md`). Enable only deliberately
+  (`option proxy_arp '1'`). In `net30` mode, the client sees only its own /30 on-link
+  (itself and the gateway); in `strict32` — only its own address — it will not see
+  provider /24 “neighbors” at all (this is the price of strict mode); gateway
+  `<IP/24>.1` lies outside the client /32, so the client DHCP stack installs the route
+  to it itself (dhcpcd/systemd-networkd — “on-link”, Windows — via option 249). A
+  client that does not understand 121/249 will remain with a /32 address and option 3 —
+  it will not work: such clients must remain on `net24` (the mode is set per session).
+* Retry delays (§2.1) and the failure counter live in `/tmp` and do not survive reboot:
+  after reboot, netifd establishes sessions normally, and an incorrect password again
+  hits `redial_auth_holdoff`. While the delay is in effect, automatic session setup is
+  suppressed (`autostart=false` in netifd) — if the administrator needs to dial right
+  now, use engine `reload`/`apply` (or manual `ifup <session>`).
+* Management-segment traffic is not routed into sessions (decision of 13.10.2026,
+  item 4): forwarding exists only for `lan→wan`.
+* The device establishes N sessions and receives a default route in the main table
+  (standard netifd behavior) — this is the device's own traffic (NTP); it does not
+  affect clients: their routing is in separate tables 100+N.
 
-## 11. Диагностика отказов (карта S8)
+## 11. Failure diagnostics (S8 work item)
 
-Причину отказа видно без SSH-археологии — три входа, все на одних данных:
+The failure cause is visible without SSH archaeology — three entry points, all using
+the same data:
 
-1. **LuCI, вкладка «Диагностика»** (`view/pppoe-bridge/diagnostics.js`):
-   последние строки `logread` по тегам `pppd|pppoe-bridge|pppoe-relay|dnsmasq|
-   netifd|usbgadget`, статус движка (`/etc/init.d/pppoe-bridge status`),
-   состояние сессий (up/down, IP, причина последнего отказа с человекочитаемым
-   текстом), состояние релея и usb-гаджета, регистрация сервиса в procd (встал
-   ли триггер `config.change`, то есть сработает ли «Save & Apply»). Данные
-   собирает rpcd-плагин (метод ubus `pppoe-bridge.diagnostics`);
-2. **CLI**: `/etc/init.d/pppoe-bridge doctor` — сводка (сессии, привязки с
-   арендами, релей, последний отказ, хвост лога) с подсказками, куда смотреть;
-3. **docs/troubleshooting.md** — таблица «симптом → причина → что делать» по
-   материалам живой приёмки (decline-цикл, `parse error` dhcp, нет питания для
-   USB-WiFi, RNDIS на macOS и т.п.).
+1. **LuCI, “Diagnostics” tab** (`view/pppoe-bridge/diagnostics.js`): latest `logread`
+   lines for tags `pppd|pppoe-bridge|pppoe-relay|dnsmasq|netifd|usbgadget`, engine
+   status (`/etc/init.d/pppoe-bridge status`), session state (up/down, IP, cause of the
+   last failure with human-readable text), relay and USB gadget state, and service
+   registration in procd (whether the `config.change` trigger was installed, i.e.
+   whether “Save & Apply” will work). Data is collected by the rpcd plugin (ubus method
+   `pppoe-bridge.diagnostics`);
+2. **CLI**: `/etc/init.d/pppoe-bridge doctor` — summary (sessions, bindings with
+   leases, relay, last failure, log tail) with hints on where to look;
+3. **`docs/troubleshooting.md`** — “symptom → cause → what to do” table based on
+   on-device acceptance (decline loop, dhcp `parse error`, no power for USB-WiFi,
+   RNDIS on macOS, etc.).
 
-Токен причины (`auth|timeout|peer|decline|dnsmasq|relay|device|none`) считают
-две реализации — `pb_diag_token` в `common.sh` (для `doctor`) и разбор в
-rpcd-плагине (для вкладки); совпадение разбора стережёт
-`tests/procd-doctor-test.sh` (одни образцы лога через оба входа), чтобы в вебе и
-в SSH не показывались разные причины.
+The cause token (`auth|timeout|peer|decline|dnsmasq|relay|device|none`) is calculated
+by two implementations — `pb_diag_token` in `common.sh` (for `doctor`) and parsing in
+the rpcd plugin (for the tab); `tests/procd-doctor-test.sh` guards parsing consistency
+(the same log samples through both entry points) so that the web UI and SSH do not show
+different causes.
 
-## 12. MAC клиента на WAN: macvlan-spoof (карта S10)
+## 12. Client MAC on WAN: macvlan spoofing (S10 work item)
 
-Сессия с `option client_mac_mode '1'` поднимается **не на порту провайдера, а
-на macvlan-интерфейсе `pvmacN`** с MAC привязанного к этой сессии клиента.
-BRAS видит и discovery (PADI/PADR), и саму сессию от MAC клиентского
-устройства — как будто клиент подключён к линии напрямую. Решение Александра
-16.10.2026 — `docs/decisions.md` п.11; мотивация: свой MAC на WAN у каждой
-сессии (обход провайдерских лимитов «сессий на MAC/порт», учёт сессий у
-оператора по устройствам) и запасной путь демультиплекса discovery, если BRAS
-криво обрабатывает несколько сессий с одного MAC (Host-Uniq).
+A session with `option client_mac_mode '1'` is established **not on the provider port,
+but on macvlan interface `pvmacN`** with the MAC of the client bound to that session.
+The BRAS sees both discovery (PADI/PADR) and the session itself as coming from the
+client device's MAC — as if the client were connected directly to the line. Alexander's
+decision of 16.10.2026 — `docs/decisions.md`, item 11; motivation: each session has its
+own MAC on WAN (bypassing provider limits on “sessions per MAC/port” and per-device
+session accounting by the operator) and a fallback discovery demultiplexing path if the
+BRAS mishandles multiple sessions from one MAC (Host-Uniq).
 
-### 12.1 Что генерируется
+### 12.1 What is generated
 
-Для spoof-сессии `pb_gen_network` добавляет в `/etc/config/network` две
-секции (macvlan создаёт **сам netifd** — декларативно, свой `ip link add`
-движок не делает):
+For a spoofing session, `pb_gen_network` adds two sections to `/etc/config/network`
+(**netifd itself** creates the macvlan declaratively — the engine does not run its own
+`ip link add`):
 
 ```uci
-config device 'pvmac1'          # имя = pvmac + номер включённой сессии (1..4)
-	option pbridge '1'      # маркер движка (чужие секции не трогаем)
+config device 'pvmac1'          # name = pvmac + enabled session number (1..4)
+	option pbridge '1'      # engine marker (unrelated sections are not touched)
 	option type 'macvlan'
 	option name 'pvmac1'
 	option ifname 'eth0'    # settings.wan_device
-	option macaddr '02:00:00:00:00:05'   # MAC привязанного клиента
+	option macaddr '02:00:00:00:00:05'   # bound client's MAC
 
 config interface 'wan1'
 	option proto 'pppoe'
-	option device 'pvmac1'  # вместо eth0
+	option device 'pvmac1'  # instead of eth0
 	...
 ```
 
-Почему этого достаточно (проверено по исходникам версий из образа и на живом
-ядре 6.12 — `tests/spoof-netns-test.sh`):
+Why this is sufficient (verified against the sources of the image versions and on a
+live 6.12 kernel — `tests/spoof-netns-test.sh`):
 
-* netifd (`devices/macvlan.c`: `system_macvlan_add` = `RTM_NEWLINK` +
-  `IFLA_LINK` + `IFLA_ADDRESS`; режим не задан → умолчание ядра VEPA) создаёт
-  macvlan поверх порта провайдера **до** подъёма pppoe — интерфейс ждёт
-  `DEV_EVENT_ADD` устройства;
-* `ppp.sh` (`proto_pppoe_setup "$config" "$iface"`) передаёт pppd
-  `nic-pvmac1` — pppd открывает PPPoE-сокет именно на macvlan, поэтому
-  source MAC discovery/session-кадров — MAC клиента;
-* ядро, пока существует macvlan, держит порт провайдера в promisc
-  (`dev_set_promiscuity` в `macvlan_open`), поэтому ответы BRAS на MAC
-  клиента доходят до macvlan (`macvlan_handle_frame` по адресату), а
-  собственные PPPoE-сокеты порта их игнорируют (pppd: `h_dest != myEth`).
+* netifd (`devices/macvlan.c`: `system_macvlan_add` = `RTM_NEWLINK` + `IFLA_LINK` +
+  `IFLA_ADDRESS`; mode not set → kernel default VEPA) creates macvlan on top of the
+  provider port **before** establishing pppoe — the interface waits for the device's
+  `DEV_EVENT_ADD`;
+* `ppp.sh` (`proto_pppoe_setup "$config" "$iface"`) passes `nic-pvmac1` to pppd — pppd
+  opens the PPPoE socket specifically on macvlan, so the source MAC of
+  discovery/session frames is the client MAC;
+* while macvlan exists, the kernel keeps the provider port in promiscuous mode
+  (`dev_set_promiscuity` in `macvlan_open`), so BRAS replies to the client MAC reach
+  macvlan (`macvlan_handle_frame` by destination), while the port's own PPPoE sockets
+  ignore them (pppd: `h_dest != myEth`).
 
-Имя `pvmacN`: N — номер сессии среди включённых (тот же, что у таблицы
-`100+N` и приоритета `2000+N`), поэтому имя стабильно между
-перегенерациями и при ≤4 сессиях не длиннее 6 символов (IFNAMSIZ−1 = 15 —
-запас огромный). Имена, начинающиеся с `pvmac`, движок у сессий отбраковывает:
-секция сети с таким именем перекрыла бы устройство.
+Name `pvmacN`: N is the session number among enabled sessions (the same as for table
+`100+N` and priority `2000+N`), so the name is stable across regenerations and, with
+≤4 sessions, no longer than 6 characters (IFNAMSIZ−1 = 15 — ample headroom). The
+engine rejects session names beginning with `pvmac`: a network section with such a
+name would overlap the device.
 
-### 12.2 Валидация: состояния сессии
+### 12.2 Validation: session states
 
-План режима считает `pb_spoof_plan` (`common.sh`) — **единственный** источник
-истины: по нему раскладываются секции, строится набор MAC для сторожа релея
-(§12.6) и строки `status`/`doctor`/LuCI. Состояние каждой включённой сессии:
+The mode plan is calculated by `pb_spoof_plan` (`common.sh`) — the **single** source of
+truth: sections are rendered from it, the MAC set for the relay guard (§12.6) is built
+from it, and `status`/`doctor`/LuCI lines are produced from it. State of each enabled
+session:
 
-| Состояние | Когда | Что делает движок |
+| State | When | Engine behavior |
 |---|---|---|
-| `ok` | режим включён, ровно одна привязка, MAC пригоден | раскладывает macvlan и pppoe на нём |
-| `waiting` | режим включён, привязки нет | сессия **НЕ поднимается**, это штатное «ждёт привязки», не ошибка (секции сети нет вовсе) |
-| `invalid` | привязка есть, но режим с ней невозможен | сессия **НЕ поднимается**, причина — в syslog и в состоянии (`spoof.<сессия>`) |
-| `off` | режим выключен (умолчание) | обычная сессия на порту провайдера |
+| `ok` | mode enabled, exactly one binding, MAC is valid | renders macvlan and pppoe on it |
+| `waiting` | mode enabled, no binding | session is **NOT established**; this is normal “waiting for binding”, not an error (there is no network section at all) |
+| `invalid` | binding exists, but the mode is impossible with it | session is **NOT established**; reason is in syslog and state (`spoof.<session>`) |
+| `off` | mode disabled (default) | ordinary session on the provider port |
 
-Жёсткие требования (нарушение → `invalid`, сессия не поднимается):
+Hard requirements (violation → `invalid`, session is not established):
 
-* **ровно одна привязка** — `option client_mac_mode` при нескольких
-  `config binding` на одну сессию запрещён: непонятно, чей MAC ставить. В
-  обычном режиме вторая привязка по-прежнему просто игнорируется с логом;
-* MAC привязки — **unicast** (бит 0 первого октета = 0), не broadcast
-  (`ff:…`), не нулевой (`00:…`) и не MAC самого R2S (`eth0`, `eth1`,
-  `br-lan`, `usb0`, `br-mgmt`, а также `wan_device`/`lan_device` из
-  настроек — MAC читается из `/sys/class/net/<if>/address`);
-* MAC **уникален** среди spoof-сессий. Если один MAC прописан в две
-  spoof-сессии, отказываем **обеим** (fail-closed): выбор «первой по файлу»
-  был бы подгадыванием.
+* **exactly one binding** — `option client_mac_mode` is forbidden with multiple
+  `config binding` sections for one session: it would be unclear whose MAC to use. In
+  ordinary mode, a second binding is still simply ignored with a log message;
+* binding MAC must be **unicast** (bit 0 of the first octet = 0), not broadcast
+  (`ff:…`), not zero (`00:…`), and not the R2S's own MAC (`eth0`, `eth1`, `br-lan`,
+  `usb0`, `br-mgmt`, as well as `wan_device`/`lan_device` from settings — the MAC is
+  read from `/sys/class/net/<if>/address`);
+* MAC must be **unique** among spoofing sessions. If one MAC is configured for two
+  spoofing sessions, **both** are rejected (fail-closed): choosing the “first in the
+  file” would be guessing.
 
-Сессия в `waiting`/`invalid` не получает секции в `/etc/config/network`,
-поэтому netifd её не поднимает; движок вдобавок не назначает ей паузу
-повтора (`pb_redial_event` проверяет `pb_session_wanted`) и снимает остатки
-правил/адреса, если она была поднята раньше.
+A session in `waiting`/`invalid` receives no sections in `/etc/config/network`, so
+netifd does not establish it; in addition, the engine does not schedule a retry delay
+for it (`pb_redial_event` checks `pb_session_wanted`) and removes leftover
+rules/addresses if it was previously established.
 
-### 12.3 Смена MAC привязки на живой сессии
+### 12.3 Changing the MAC binding on a live session
 
-MAC у живого macvlan не меняется, а netifd при изменении `macaddr` в секции
-`device` пересоздаёт устройство (`macvlan_reload` → `DEV_CONFIG_RESTART`)
-**уже после** перезагрузки сети — pppd к этому моменту держит сокет на
-удалённом устройстве. Поэтому `pb_reload_config` (общий путь для LuCI
-«Save & Apply» через procd-триггер и для `vim` + `reload`, §3.1) делает
-явный перезапуск:
+The MAC of a live macvlan cannot be changed, and when `macaddr` changes in the `device`
+section, netifd recreates the device (`macvlan_reload` → `DEV_CONFIG_RESTART`) **only
+after** the network reload — by that time pppd holds a socket on the deleted device.
+Therefore `pb_reload_config` (the common path for LuCI “Save & Apply” through the procd
+trigger and for `vim` + `reload`, §3.1) performs an explicit restart:
 
-1. `pb_spoof_reset_plan` находит сессии, у которых устройство/MAC разойдутся
-   с планом (сменилась привязка, режим включили/выключили, состав сессий
-   сдвинул номер `pvmacN`, сессия перестала подниматься);
-2. **до** перегенерации — `ifdown` сессии (netifd снимает `autostart`);
-3. `pb_gen_network` переписывает `config device` (новый MAC) и
-   `option device` интерфейса, `network reload` — netifd пересоздаёт macvlan;
-4. **после** — `ifup` тем, кому положено быть поднятым.
+1. `pb_spoof_reset_plan` finds sessions whose device/MAC will diverge from the plan
+   (binding changed, mode enabled/disabled, the session set shifted the `pvmacN`
+   number, session stopped being established);
+2. **before** regeneration — `ifdown` the session (netifd clears `autostart`);
+3. `pb_gen_network` rewrites `config device` (new MAC) and the interface's
+   `option device`; `network reload` — netifd recreates macvlan;
+4. **afterward** — `ifup` for sessions that should be established.
 
-Порядок `ifdown → reload сети → ifup` стерегут `tests/pppoe-engine-test.sh`
-(T37) и `tests/procd-doctor-test.sh` (P3б); ядро (пересозданный macvlan с
-новым MAC действительно поднимает сессию) — `tests/spoof-netns-test.sh`.
-Если ничего не изменилось, reload сессию не трогает.
+The `ifdown → network reload → ifup` order is guarded by
+`tests/pppoe-engine-test.sh` (T37) and `tests/procd-doctor-test.sh` (P3б); the kernel
+behavior (recreated macvlan with a new MAC actually establishes the session) is checked
+by `tests/spoof-netns-test.sh`. If nothing changed, reload does not touch the session.
 
-### 12.4 Остальные пограничные случаи
+### 12.4 Other edge cases
 
-* **Удаление привязки** (или её перенос на другую сессию) → сессия
-  опускается, состояние «ждёт привязки», macvlan-секция снимается, повтора
-  не назначается.
-* **Клиент офлайн / аренда истекла** — сессию **НЕ трогаем**: привязка —
-  административная сущность и не зависит от онлайна клиента. В `doctor`
-  это видно предупреждением «привязанный MAC не виден в арендах».
-* **Клиент сменил MAC** (рандомизация на телефоне/ноутбуке): привязка
-  указывает на старый MAC → сессия продолжает работать со **старым** MAC на
-  WAN, клиент с новым MAC не получает IP (binding не совпал) — поведение
-  S2, не регрессия. `doctor`/«Диагностика» показывают предупреждение о
-  неизвестном MAC.
-* **PADT/обрыв от BRAS** — штатный redial pppd на том же macvlan: MAC и
-  устройство не меняются, пересоздание не требуется, `redial_*` (§2.1)
-  работает как у обычной сессии (T42).
-* **Загрузка** — секции `device`/`interface` раскладываются в
-  `pb_boot_config` (S18, до netifd S20), netifd создаёт macvlan и pppoe в
-  штатном порядке — гонок нет.
-* **Смешанный режим** — обычные сессии остаются на `eth0` и работают
-  параллельно со spoof-сессиями (`eth0` в promisc из-за macvlan никому не
-  мешает: pppd порта фильтрует кадры по адресату); DHCP/L3 не меняются.
-* **L3 не меняется**: DHCP-выдача, policy-routing `/32`, MSS-clamp,
-  `addr_mode` — те же; клиент на LAN ходит со своим настоящим MAC на
-  `br-lan`, spoof-MAC живёт только на macvlan порта (сегменты L2 не связаны).
+* **Deleting a binding** (or moving it to another session) → the session is brought
+  down, state becomes “waiting for binding”, the macvlan section is removed, and no
+  retry is scheduled.
+* **Client offline / lease expired** — the session is **NOT touched**: a binding is an
+  administrative entity and does not depend on the client being online. `doctor` shows
+  this as the warning “привязанный MAC не виден в арендах”.
+* **Client changed its MAC** (randomization on a phone/laptop): the binding points to
+  the old MAC → the session continues to work with the **old** MAC on WAN, and the
+  client with the new MAC receives no IP (binding mismatch) — S2 behavior, not a
+  regression. `doctor`/“Diagnostics” show an unknown-MAC warning.
+* **PADT/failure from BRAS** — ordinary pppd redial on the same macvlan: MAC and device
+  do not change, recreation is unnecessary, and `redial_*` (§2.1) works as for an
+  ordinary session (T42).
+* **Boot** — `device`/`interface` sections are rendered in `pb_boot_config` (S18,
+  before netifd S20); netifd creates macvlan and pppoe in the normal order — no races.
+* **Mixed mode** — ordinary sessions remain on `eth0` and work in parallel with
+  spoofing sessions (`eth0` being in promiscuous mode because of macvlan disturbs no
+  one: the port's pppd filters frames by destination); DHCP/L3 are unchanged.
+* **L3 is unchanged**: DHCP assignment, policy routing `/32`, MSS clamp, and
+  `addr_mode` are the same; the client on LAN uses its real MAC on `br-lan`, and the
+  spoof MAC lives only on the port's macvlan (the L2 segments are not connected).
 
-### 12.5 Сторож релея (коллизия S9 ↔ S10)
+### 12.5 Relay guard (S9 ↔ S10 collision)
 
-Сторож односторонности релея (§ «Сторож» в `docs/pppoe-relay.md`) исполняется
-хуком **ingress на порту провайдера** — то есть раньше доставки кадров
-macvlan. Пока в правиле был только MAC порта, ответы BRAS на MAC spoof-клиента
-отсекались и **включённый релей рвал spoof-сессию**. Поэтому набор
-«пропускать» строится по тому же плану режима:
+The relay one-way WAN filter (§ “Guard” in `docs/pppoe-relay.md`) is executed by an
+**ingress hook on the provider port** — that is, before frames are delivered to
+macvlan. While the rule contained only the port MAC, BRAS replies to the spoofed client
+MAC were dropped, and **an enabled relay broke the spoofing session**. Therefore the
+“allow” set is built from the same mode plan:
 
 ```
 add rule netdev pppoe_relay_wan ingress ether type { 0x8863, 0x8864 } \
-	ether daddr != { <MAC порта>, <MAC spoof1>, … } drop
+	ether daddr != { <port MAC>, <MAC spoof1>, … } drop
 ```
 
-Набор перестраивается при каждом применении релея — то есть на `reload`
-движка (правка привязок) и на событиях сети; пустой список spoof-MAC даёт
-прежнюю форму правила (один MAC порта). Проверки: `tests/relay-test.sh` (R21),
-живое ядро — `tests/relay-wan-netns-test.sh` (шаг 8: без spoof-MAC кадры на
-MAC клиента не доходят до macvlan, с ним — доходят, чужое по-прежнему
-отсекается; в сценарии с реальным демоном — «все трое живы»).
+The set is rebuilt every time the relay is applied — that is, on engine `reload`
+(binding edits) and on network events; an empty spoof-MAC list produces the previous
+form of the rule (one port MAC). Checks: `tests/relay-test.sh` (R21); live kernel —
+`tests/relay-wan-netns-test.sh` (step 8: without the spoof MAC, frames to the client
+MAC do not reach macvlan; with it, they do; unrelated traffic is still dropped; in the
+scenario with the real daemon — “все трое живы”).
 
-### 12.6 Диагностика
+### 12.6 Diagnostics
 
-* `status` (CLI и вкладка «Статус»): у spoof-сессии строка
-  `WAN-MAC <mac> (macvlan pvmacN)`, у ожидающей привязки — «ждёт привязки»,
-  у отказа — «отказ валидации (<причина>)»;
-* `doctor` (CLI) и вкладка «Диагностика»: состояние macvlan (устройство
-  есть/нет), совпадение MAC macvlan с MAC привязки (по sysfs) и
-  предупреждение «привязанный MAC не виден в арендах»;
-* состояние режима лежит в `/tmp/pppoe-bridge/spoof.<сессия>`
-  (`SPOOF_STATE`, `SPOOF_MAC`, `SPOOF_DEV`, `SPOOF_REASON`) — rpcd-плагин
-  читает его как есть, второй копии валидации в ucode нет;
-* «Диагностика»/`doctor` не подменяют причину отказа: `invalid` — это отказ
-  конфигурации (виден и без лога), `waiting` — штатное ожидание.
+* `status` (CLI and “Status” tab): a spoofing session has the line
+  `WAN-MAC <mac> (macvlan pvmacN)`; one waiting for a binding — “ждёт привязки”; a
+  rejected one — “отказ валидации (<reason>)”;
+* `doctor` (CLI) and the “Diagnostics” tab: macvlan state (device present/absent),
+  match between the macvlan MAC and the binding MAC (via sysfs), and the warning
+  “привязанный MAC не виден в арендах”;
+* mode state is stored in `/tmp/pppoe-bridge/spoof.<session>` (`SPOOF_STATE`,
+  `SPOOF_MAC`, `SPOOF_DEV`, `SPOOF_REASON`) — the rpcd plugin reads it as-is; there is
+  no second copy of validation in ucode;
+* “Diagnostics”/`doctor` do not replace the failure cause: `invalid` is a configuration
+  rejection (visible even without the log), while `waiting` is normal waiting.
 
-### 12.7 Проверки
+### 12.7 Checks
 
-| Проверка | Что покрывает |
+| Check | Coverage |
 |---|---|
-| `tests/pppoe-engine-test.sh` T34–T44 | генерация секций, все запреты, «ждёт привязки», смена/удаление привязки и выключение режима на живой сессии (порядок ifdown→reload→ifup, `device` возвращается на порт провайдера), офлайн клиента, смешанный режим, сторож релея, обрыв/redial, имя `pvmacN`, status/doctor |
-| `tests/spoof-netns-test.sh` | живое ядро: macvlan по сгенерированной секции, PPPoE-кадры с MAC клиента (BRAS-лог + tcpdump), обычная сессия рядом, смена MAC привязки |
-| `tests/relay-wan-netns-test.sh` шаг 8 | сторож со spoof-MAC: ответы BRAS доходят до macvlan, чужое отсекается |
-| `tests/relay-test.sh` R21 | регенерация набора сторожа при смене/снятии привязки и выключении режима |
-| `tests/dhcp-netns-test.sh` C7 | DHCP не изменился: клиент spoof-сессии получает IP своей сессии |
-| `tests/luci-app-test.sh`, `tests/luci-views` | плагин отдаёт `client_mac_mode`/`spoof`, вкладки рисуют WAN-MAC, «ждёт привязки» и отказ |
-| `tests/procd-doctor-test.sh` P3б | «Save & Apply» (procd-триггер) раскладывает macvlan и перезапускает сессию |
-| `build/verify_image.sh`, `build/build.sh`, `build/config.seed` | `kmod-macvlan` в образе (macvlan.ko) |
+| `tests/pppoe-engine-test.sh` T34–T44 | section generation, all prohibitions, “waiting for binding”, changing/deleting a binding and disabling the mode on a live session (ifdown→reload→ifup order, `device` returns to the provider port), offline client, mixed mode, relay guard, failure/redial, `pvmacN` name, status/doctor |
+| `tests/spoof-netns-test.sh` | live kernel: macvlan from the generated section, PPPoE frames with the client MAC (BRAS log + tcpdump), ordinary session alongside it, MAC binding change |
+| `tests/relay-wan-netns-test.sh` step 8 | guard with spoof MAC: BRAS replies reach macvlan, unrelated traffic is dropped |
+| `tests/relay-test.sh` R21 | regeneration of the guard set when a binding is changed/removed and the mode is disabled |
+| `tests/dhcp-netns-test.sh` C7 | DHCP is unchanged: the spoofing session's client receives its session IP |
+| `tests/luci-app-test.sh`, `tests/luci-views` | plugin returns `client_mac_mode`/`spoof`; tabs display WAN-MAC, “waiting for binding”, and rejection |
+| `tests/procd-doctor-test.sh` P3б | “Save & Apply” (procd trigger) renders macvlan and restarts the session |
+| `build/verify_image.sh`, `build/build.sh`, `build/config.seed` | `kmod-macvlan` in the image (macvlan.ko) |
 
-### 12.8 Границы
+### 12.8 Limitations
 
-* MAC клиента **виден провайдеру на WAN** — это и есть цель режима; в
-  клиентском сегменте (`br-lan`) клиент по-прежнему со своим MAC, L2-сегменты
-  не связаны.
-* Режим не «прячет» клиента от оператора и не меняет RADIUS-учёт: с точки
-  зрения BRAS это устройство с MAC клиента.
-* Один MAC — одна spoof-сессия (уникальность); один клиент не может
-  обслуживать две spoof-сессии.
-* MAC macvlan меняется только пересозданием устройства — поэтому смена
-  привязки всегда перезапускает сессию (короткий обрыв, новый IP — штатный
-  путь смены IP из §2).
-* Ядро должно уметь macvlan (`kmod-macvlan`, в образе есть); ядро-таргет
-  собирается без `CONFIG_MACVLAN`, поэтому модуль обязателен.
+* The client MAC is **visible to the provider on WAN** — this is the purpose of the
+  mode; in the client segment (`br-lan`), the client still uses its own MAC, and the L2
+  segments are not connected.
+* The mode does not “hide” the client from the operator and does not change RADIUS
+  accounting: from the BRAS perspective, this is a device with the client MAC.
+* One MAC — one spoofing session (uniqueness); one client cannot serve two spoofing
+  sessions.
+* The macvlan MAC can be changed only by recreating the device — therefore changing a
+  binding always restarts the session (a short interruption, new IP — the normal IP
+  change path from §2).
+* The kernel must support macvlan (`kmod-macvlan`, present in the image); the target
+  kernel is built without `CONFIG_MACVLAN`, so the module is mandatory.
 
-## 13. Входящий форвардинг WAN→LAN по привязкам (карты S12, S15)
+## 13. Inbound WAN→LAN forwarding by MAC bindings (S12, S15 work items)
 
-### 13.1 Зачем
+### 13.1 Why
 
-Устройство — прозрачный мост: клиент получает публичный IP сессии и отвечает
-за свой файрвол сам. Пока транзит был только `lan→wan`, «прозрачность» была
-односторонней: исходящие клиента работали, а **входящие соединения к его
-публичному IP** (VNC/SSH/веб, ping) резались политикой зоны `wan`
-(`forward REJECT`). `conntrack established/related` покрывает только ответы на
-потоки, начатые клиентом. Дефект вскрыт живой приёмкой 17.10.2026 (снаружи не
-работало ничего).
+The device is a transparent bridge: the client receives the public session IP and is
+responsible for its own firewall. While forwarding was only `lan→wan`, this
+“transparency” was one-way: client outbound connections worked, but **inbound
+connections to its public IP** (VNC/SSH/web, ping) were blocked by the `wan` zone
+policy (`forward REJECT`). `conntrack established/related` covers only replies to flows
+initiated by the client. The defect was exposed by on-device acceptance on 17.10.2026
+(nothing worked from outside).
 
-Карта S12 сделала транзит настройкой, но ГЛОБАЛЬНОЙ (`settings.inbound_mode`
-на всё устройство). На живой приёмке Александр указал на расхождение: клиентов
-несколько, и политики у них разные — одному нужен только VNC, другому полный
-доступ. Карта S15 перенесла настройку в КАЖДУЮ привязку
-(`docs/decisions.md` п.14).
+The S12 work item made forwarding configurable, but GLOBALLY (`settings.inbound_mode`
+for the entire device). During on-device acceptance, Alexander pointed out the
+mismatch: there are multiple clients with different policies — one needs only VNC,
+another needs full access. The S15 work item moved the setting into EACH binding
+(`docs/decisions.md`, item 14).
 
-### 13.2 Схема
+### 13.2 Schema
 
-Политика живёт в секции `config binding` файла `/etc/config/pppoe-bridge`:
+The policy lives in the `config binding` section of `/etc/config/pppoe-bridge`:
 
 ```uci
 config binding
 	option mac '02:00:00:00:00:05'
 	option session 'wan1'
-	option inbound_mode 'ports'     # all (нет опции) | none | ports
-	list inbound_port '5900'         # порт или диапазон '8080-8090'
+	option inbound_mode 'ports'     # all (option absent) | none | ports
+	list inbound_port '5900'         # port or range '8080-8090'
 	list inbound_port '22'
 ```
 
-| Опция | Тип | Значение | Поведение |
+| Option | Type | Value | Behavior |
 |---|---|---|---|
-| `inbound_mode` | enum | `all` (нет опции) | клиент доступен снаружи на любом порту и протоколе — прежнее поведение моста, правило с `proto 'all'` |
-| | | `none` | правила у привязки нет: новые входящие запрещены, проходят только ответы на исходящие потоки клиента |
-| | | `ports` | `config rule` на каждую запись `inbound_port` (tcp+udp) |
-| `inbound_port` | list | `1..65535` или `A-B` | читается только при `inbound_mode 'ports'` |
+| `inbound_mode` | enum | `all` (option absent) | client is accessible from outside on any port and protocol — previous bridge behavior, rule with `proto 'all'` |
+| | | `none` | binding has no rule: new inbound connections are denied; only replies to the client's outbound flows pass |
+| | | `ports` | one `config rule` per `inbound_port` entry (tcp+udp) |
+| `inbound_port` | list | `1..65535` or `A-B` | read only with `inbound_mode 'ports'` |
 
-Нет `inbound_mode` = `all` (совместимость: конфиг, правленный руками до S15,
-ведёт себя как раньше). Пустой `inbound_port` в режиме `ports` означает
-«входящие запрещены» (эквивалент `none`) — движок пишет об этом в лог, но
-политику не отвергает: пустой список — осмысленное состояние.
+No `inbound_mode` = `all` (compatibility: a configuration manually edited before S15
+behaves as before). An empty `inbound_port` in `ports` mode means “inbound connections
+denied” (equivalent to `none`) — the engine logs this but does not reject the policy:
+an empty list is a meaningful state.
 
-### 13.3 Что генерирует движок
+### 13.3 What the engine generates
 
-`pb_gen_firewall` (common.sh) при каждом `ifup`/`ifupdate`, `reload` и `boot`
-приводит `/etc/config/firewall` к политике привязок. Правило ставится НА
-ПРИВЯЗКУ и содержит `dest_ip` = публичный IP клиента этой сессии, поэтому
-правила разных клиентов не пересекаются и политики не мешают друг другу:
+On every `ifup`/`ifupdate`, `reload`, and `boot`, `pb_gen_firewall` (common.sh) brings
+`/etc/config/firewall` into line with the binding policies. A rule is created PER
+BINDING and contains `dest_ip` = the public client IP of that session, so different
+clients' rules do not overlap and their policies do not interfere with each other:
 
 ```uci
-# привязка A: inbound_mode 'ports', inbound_port '5900'
+# binding A: inbound_mode 'ports', inbound_port '5900'
 config rule 'inb_1_1'
 	option name 'inbound-A-1'
 	option src 'wan'
 	option dest 'lan'
-	option dest_ip '198.51.100.25'   # IP клиента A (сессия wan1)
+	option dest_ip '198.51.100.25'   # client A IP (session wan1)
 	option dest_port '5900'
 	option target 'ACCEPT'
 
-# привязка B: inbound_mode не задан → all
+# binding B: inbound_mode not set → all
 config rule 'inb_2_1'
 	option name 'inbound-B-1'
 	option src 'wan'
 	option dest 'lan'
-	option dest_ip '198.51.100.9'    # IP клиента B (сессия wan2)
+	option dest_ip '198.51.100.9'    # client B IP (session wan2)
 	option proto 'all'
 	option target 'ACCEPT'
 ```
 
-* Имя секции — `inb_<номер сессии>_<номер правила>`. Номер сессии — её место
-  среди включённых (как `table`/`pref` policy-routing), поэтому имена стабильны
-  между генерациями. Это **пространство имён движка**: такие секции он снимает,
-  когда привязка исчезла, сессия опустилась или список портов сократился.
-* `option proto 'all'` ставится только в режиме `all`: fw4 разбирает `all`
-  (`any`/`*`) как «любой протокол» (fw4.uc `parse_proto`), поэтому проходят все
-  порты **и ICMP** (ping).
-* В режиме `ports` `option proto` **не задаётся**: fw4 разбирает `rule` без
-  `proto` как `tcpudp` (`parse_rule`: `proto: [ "protocol", "tcpudp", … ]`,
-  fw4.uc) и ставит два правила — `tcp dport` и `udp dport`. Это ровно то, что
-  нужно администратору, который пишет «открой порт 5900».
-* Порт/диапазон нормализуется: пробелы по краям срезаются, ведущие нули
-  убираются (`' 022 '` → `22`), повторы схлопываются (одно правило на
-  уникальный порт/диапазон).
-* Устройство при этом **не открывается**: input-политики зон не меняются
-  (`wan` REJECT, `lan` — только DHCP, `mgmt` — 22/80/443/DHCP). Речь только о
-  транзите к клиенту.
+* Section name — `inb_<session number>_<rule number>`. The session number is its
+  position among enabled sessions (like policy-routing `table`/`pref`), so names are
+  stable across generations. This is the **engine's namespace**: it removes such
+  sections when a binding disappears, a session goes down, or the port list shrinks.
+* `option proto 'all'` is set only in `all` mode: fw4 parses `all` (`any`/`*`) as “any
+  protocol” (fw4.uc `parse_proto`), so all ports **and ICMP** (ping) pass.
+* In `ports` mode, `option proto` is **not set**: fw4 parses a `rule` without `proto`
+  as `tcpudp` (`parse_rule`: `proto: [ "protocol", "tcpudp", … ]`, fw4.uc) and installs
+  two rules — `tcp dport` and `udp dport`. This is exactly what an administrator means
+  by “open port 5900”.
+* Port/range normalization: surrounding whitespace is trimmed, leading zeros are
+  removed (`' 022 '` → `22`), and duplicates are collapsed (one rule per unique
+  port/range).
+* The device itself is **not opened**: zone input policies are unchanged (`wan`
+  REJECT, `lan` — DHCP only, `mgmt` — 22/80/443/DHCP). This concerns only forwarding
+  to the client.
 
-### 13.4 Когда правила появляются и исчезают
+### 13.4 When rules appear and disappear
 
-| Событие | Что делает движок |
+| Event | Engine behavior |
 |---|---|
-| `ifup`/`ifupdate` сессии (`pb_session_up`) | пересчитывает правила привязки: `dest_ip` = новый IP; если конфигурация изменилась — `firewall reload` |
-| `ifdown` сессии (`pb_session_down`) | состояния нет → правила этой привязки снимаются |
-| удаление/выключение привязки (`reload`) | генерация видит привязку без сессии/без IP → правила сняты |
-| `boot` (`pb_boot_config`, S18) | ставит зону `wan` и снимает правила прежней схемы; правила привязок появятся на `ifup` (нужен IP) |
-| `stop` движка (`pb_teardown`) | снимает все `inb_*` и старые `inbound_N` — открытых правил не остаётся |
+| session `ifup`/`ifupdate` (`pb_session_up`) | recalculates binding rules: `dest_ip` = new IP; if the configuration changed — `firewall reload` |
+| session `ifdown` (`pb_session_down`) | no state → rules for this binding are removed |
+| binding removal/disable (`reload`) | generation sees a binding without a session/without an IP → rules removed |
+| `boot` (`pb_boot_config`, S18) | installs the `wan` zone and removes rules from the previous schema; binding rules appear on `ifup` (an IP is required) |
+| engine `stop` (`pb_teardown`) | removes all `inb_*` and old `inbound_N` — no open rules remain |
 
-Перегенерация идемпотентна: если ничего не изменилось, `pb_gen_firewall`
-возвращает «изменений нет» и firewall не перезагружается.
+Regeneration is idempotent: if nothing changed, `pb_gen_firewall` returns “изменений нет”
+and the firewall is not reloaded.
 
-Правило живёт ровно столько, сколько живёт адрес клиента. Заморозка на
-невалидной политике (§13.5) этого не отменяет: `ifdown` и смена IP снимают
-правило **и у привязки с невалидной политикой** — иначе в firewall остался бы
-`ACCEPT` на мёртвый `dest_ip`, а после передачи адреса провайдером другому
-клиенту это правило обходило бы его политику.
+A rule lives exactly as long as the client address lives. Freezing on an invalid policy
+(§13.5) does not change this: `ifdown` and an IP change remove the rule **even for a
+binding with an invalid policy** — otherwise the firewall would retain an `ACCEPT` for
+a dead `dest_ip`, and after the provider assigned that address to another client, this
+rule would bypass that client's policy.
 
-### 13.5 Отказ на невалидной политике
+### 13.5 Rejection of an invalid policy
 
-Невалидные значения **не подменяются умолчанием** — иначе опечатка молча
-открыла бы все входящие (`portz` → `all`) или закрыла бы клиента (`0` вместо
-порта). Отказ действует **только на эту привязку**: новых правил по её политике
-не ставится, действующие не перезаписываются — но и не держатся, если адреса
-клиента уже нет. Заморозка защищает правило, только пока сессия поднята и
-`dest_ip` правила совпадает с её текущим IP (`PB_ST_IP`): после `ifdown` или
-смены IP правило снимается, а новое не ставится (ставить по опечатке нечего) —
-иначе в firewall остался бы `ACCEPT` на мёртвый адрес, а после передачи адреса
-провайдером другому клиенту он обходил бы политику того клиента. Политика
-остальных привязок применяется как обычно. Причина уходит в syslog (тег
-`pppoe-bridge`) и повторяется в `status`/`doctor`:
+Invalid values are **not replaced with defaults** — otherwise a typo would silently
+open all inbound connections (`portz` → `all`) or close the client (`0` instead of a
+port). Rejection applies **only to that binding**: no new rules are installed for its
+policy, and active rules are not overwritten — but neither are they retained if the
+client address is already gone. Freezing protects a rule only while the session is up
+and the rule's `dest_ip` matches its current IP (`PB_ST_IP`): after `ifdown` or an IP
+change, the rule is removed and no new one is installed (there is nothing valid to
+install from a typo) — otherwise the firewall would retain an `ACCEPT` for a dead
+address, and after the provider assigned that address to another client, it would
+bypass that client's policy. Policies of other bindings are applied as usual. The
+reason goes to syslog (tag `pppoe-bridge`) and is repeated in `status`/`doctor`:
 
-| Значение | Причина отказа |
+| Value | Rejection reason |
 |---|---|
-| `inbound_mode 'portz'` | `inbound_mode 'portz' некорректен (all\|none\|ports) — привязка <mac> (сессия <имя>)` |
-| `inbound_port '0'` / `'65536'` | `inbound_port '…' некорректен (порт 1..65535 или диапазон A-B) — привязка <mac> (сессия <имя>)` |
-| `inbound_port '8090-8080'` | то же (начало диапазона больше конца) |
-| `inbound_port '22 23'` | то же: запись с пробелом внутри — одна запись, не два порта |
-| `inbound_port '8080-'`, `'8080-8090-1200'` | то же (обрыв/лишний дефис) |
+| `inbound_mode 'portz'` | `inbound_mode 'portz' некорректен (all\|none\|ports) — привязка <mac> (сессия <name>)` |
+| `inbound_port '0'` / `'65536'` | `inbound_port '…' некорректен (порт 1..65535 или диапазон A-B) — привязка <mac> (сессия <name>)` |
+| `inbound_port '8090-8080'` | same (range start is greater than its end) |
+| `inbound_port '22 23'` | same: an entry with an internal space is one entry, not two ports |
+| `inbound_port '8080-'`, `'8080-8090-1200'` | same (truncated/extra hyphen) |
 
-Один битый порт валит **всю** политику этой привязки (а не «пропускается
-строкой»): админ должен видеть, что ни одно правило не применено, а не считать
-порт открытым. Список зоны `wan` (`list network` с сессиями) генерируется
-независимо от валидности входящих.
+One invalid port invalidates the binding's **entire** policy (rather than the line
+being “skipped”): the administrator must see that not a single rule was applied, not
+assume the port is open. The `wan` zone list (`list network` with sessions) is
+generated independently of inbound validity.
 
-Посмотреть, что вышло:
+To inspect the result:
 
 ```sh
 uci show pppoe-bridge | grep -E 'inbound_mode|inbound_port'
@@ -1143,419 +1155,418 @@ uci show firewall | grep 'inb_'
 logread | grep 'входящий форвардинг'
 ```
 
-`status` печатает политику каждой привязки, `doctor` — политику **и
-фактические правила** (`dest_ip`, порт, proto) с указанием, что правил нет,
-если сессия ещё не поднята.
+`status` prints each binding's policy; `doctor` prints the policy **and actual rules**
+(`dest_ip`, port, proto), indicating that there are no rules if the session is not up
+yet.
 
-### 13.6 Миграция со схемы S12
+### 13.6 Migration from the S12 schema
 
-Конфиг, оставшийся от S12 (`option inbound_mode` + `list inbound_port` в секции
-`settings`), продолжает работать без правки:
+A configuration left over from S12 (`option inbound_mode` + `list inbound_port` in the
+`settings` section) continues to work without edits:
 
-* старая настройка читается как **устаревшее умолчание** для привязок, у
-  которых нет своей опции `inbound_mode`; своя опция привязки важнее старой
-  настройки целиком (и режим, и список портов);
-* об этом пишется строка в лог, предупреждение в `status`/`doctor` и на вкладке
-  «Привязки» в LuCI — чтобы настройку перенесли на привязки;
-* правила старой схемы `inbound_N` движок снимает при первой же генерации;
-* миграция «на месте» (запись опций в привязки при reload) намеренно НЕ
-  делается: движок не правит пользовательский конфиг, а `settings.inbound_mode`
-  в поставке больше нет (сторож `build/validate_overlay.py`).
+* the old setting is read as a **deprecated default** for bindings without their own
+  `inbound_mode` option; the binding's own option completely overrides the old setting
+  (both the mode and the port list);
+* a log line, a warning in `status`/`doctor`, and a warning on the LuCI “Bindings” tab
+  are produced so that the setting is moved to bindings;
+* old-schema `inbound_N` rules are removed by the engine on the very first generation;
+* in-place migration (writing options into bindings on reload) is deliberately NOT
+  performed: the engine does not edit the user configuration, and
+  `settings.inbound_mode` is no longer shipped (guard `build/validate_overlay.py`).
 
-### 13.7 Согласованность и применение
+### 13.7 Consistency and application
 
-* **Статического транзита `wan→lan` в образе НЕТ.** Зонный forwarding
-  разрешал бы ЛЮБОЙ входящий трафик ВСЕМ клиентам сразу и перекрыл бы
-  per-binding политику. Сторож `build/validate_overlay.py` считает транзит
-  `wan→lan` ошибкой сборки, требует `lan→wan` и запрещает
-  `settings.inbound_mode`/`inbound_port` в поставке. Секция `wan_lan`,
-  оставшаяся от прежней схемы или старого образа, снимается при первой
-  генерации.
-* **Применение** — штатное: `Save & Apply` в LuCI (procd-триггер
-  `config.change`, §3.1), `uci commit` + `/etc/init.d/pppoe-bridge reload` по
-  SSH или загрузка устройства. Firewall перезагружается только если генерация
-  что-то изменила.
-* **LuCI** — вкладка «Привязки»: у каждой привязки список режима и
-  динамический список портов, видимый только в режиме `ports`; форма проверяет
-  порт теми же правилами, что движок, и показывает предупреждение об
-  устаревшей настройке `settings.inbound_mode` (`docs/luci-plugin.md` §2.3).
-* **Диагностика** — метод `diagnostics` rpcd-плагина отдаёт `inbound`
-  (`bindings` с режимом/портами/IP и счётчиком правил, `rules`, `unbound`,
-  `legacy`); вкладка «Диагностика» рисует раздел «Входящие соединения
-  (WAN→LAN)».
+* **There is NO static `wan→lan` forwarding in the image.** Zone forwarding would
+  allow ANY inbound traffic to ALL clients at once and would override the per-binding
+  policy. Guard `build/validate_overlay.py` treats `wan→lan` forwarding as a build
+  error, requires `lan→wan`, and forbids `settings.inbound_mode`/`inbound_port` in the
+  shipped configuration. A `wan_lan` section left over from the previous schema or an
+  old image is removed on the first generation.
+* **Application** is standard: `Save & Apply` in LuCI (procd `config.change` trigger,
+  §3.1), `uci commit` + `/etc/init.d/pppoe-bridge reload` over SSH, or device boot. The
+  firewall is reloaded only if generation changed something.
+* **LuCI** — “Bindings” tab: each binding has a mode list and a dynamic port list
+  visible only in `ports` mode; the form validates ports using the same rules as the
+  engine and shows a warning about the deprecated `settings.inbound_mode` setting
+  (`docs/luci-plugin.md` §2.3).
+* **Diagnostics** — the rpcd plugin's `diagnostics` method returns `inbound`
+  (`bindings` with mode/ports/IP and rule count, `rules`, `unbound`, `legacy`); the
+  “Diagnostics” tab displays the “Inbound connections (WAN→LAN)” section.
 
-### 13.8 Проверки
+### 13.8 Checks
 
-| Проверка | Что покрывает |
+| Check | Coverage |
 |---|---|
-| `tests/pppoe-engine-test.sh` T45 | два клиента с РАЗНЫМИ политиками (A `ports 5900`, B `all`): правила scoped по `dest_ip` и не пересекаются; смена IP сессии обновляет `dest_ip`; сокращение списка портов снимает лишние правила; `none` и пустой `ports` снимают правила; удаление привязки и `ifdown` снимают правила; невалидная политика отвергается только у своей привязки (firewall не тронут, причина в логе/`status`/`doctor`, десять видов опечаток в порте); заморозка не переживает сессию: `ifdown` и смена IP снимают правило и у привязки с невалидной политикой, новое правило не ставится (фикс К1); миграция из `settings`; правила `inbound_N` снимаются; на конфиге образа правил нет и статического транзита нет; `status`/`doctor` показывают политику и факт |
-| `tests/luci-views/views-test.js` B | форма привязки: `inbound_mode` (умолчание `all`, три значения), `inbound_port` (`depends('inbound_mode','ports')`), проверки порта/диапазона, чтение политики из секции, предупреждение об устаревшей настройке |
-| `tests/luci-views/views-test.js` C2 | вкладка «Диагностика» рисует раздел входящих: политика привязки и столбец правил |
-| `tests/luci-app-test.sh` T3 | движок читает политику, сохранённую формой (`aa:bb:cc:dd:ee:ff|wan3|ports|22 8080-8090`), привязка без опции — `all`, и отвергает опечатку режима |
-| `tests/luci-app-test.sh` S5 | rpcd `diagnostics` отдаёт `inbound.bindings` (режим, порты, `rules`) и `inbound.rules` (порт правила) |
-| `tests/procd-doctor-test.sh` D1 | `doctor` показывает причину отказа политики привязки и её действующие порты |
-| `tests/procd-doctor-test.sh` P2 | boot-фаза (S18, до firewall) снимает `wan_lan` и старые `inbound_N`, не перезагружая ещё не поднятый firewall, и не ставит правил без IP |
-| `build/validate_overlay.py` | нет статического `wan→lan`, есть `lan→wan`, нет `settings.inbound_mode`/`inbound_port`; формат значений |
+| `tests/pppoe-engine-test.sh` T45 | two clients with DIFFERENT policies (A `ports 5900`, B `all`): rules are scoped by `dest_ip` and do not overlap; a session IP change updates `dest_ip`; shrinking the port list removes excess rules; `none` and empty `ports` remove rules; binding removal and `ifdown` remove rules; an invalid policy is rejected only for its own binding (firewall untouched, reason in log/`status`/`doctor`, ten kinds of port typos); freezing does not survive the session: `ifdown` and an IP change remove the rule even for a binding with an invalid policy, and no new rule is installed (fix К1); migration from `settings`; `inbound_N` rules are removed; the image configuration has no rules and no static forwarding; `status`/`doctor` show policy and actual state |
+| `tests/luci-views/views-test.js` B | binding form: `inbound_mode` (default `all`, three values), `inbound_port` (`depends('inbound_mode','ports')`), port/range validation, reading policy from the section, deprecated-setting warning |
+| `tests/luci-views/views-test.js` C2 | “Diagnostics” tab displays the inbound section: binding policy and rules column |
+| `tests/luci-app-test.sh` T3 | engine reads policy saved by the form (`aa:bb:cc:dd:ee:ff|wan3|ports|22 8080-8090`), a binding without the option = `all`, and a mode typo is rejected |
+| `tests/luci-app-test.sh` S5 | rpcd `diagnostics` returns `inbound.bindings` (mode, ports, `rules`) and `inbound.rules` (rule port) |
+| `tests/procd-doctor-test.sh` D1 | `doctor` shows the binding policy rejection reason and its active ports |
+| `tests/procd-doctor-test.sh` P2 | boot phase (S18, before firewall) removes `wan_lan` and old `inbound_N` without reloading the not-yet-started firewall, and installs no rules without an IP |
+| `build/validate_overlay.py` | no static `wan→lan`, `lan→wan` present, no `settings.inbound_mode`/`inbound_port`; value format |
 
-### 13.9 Границы
+### 13.9 Limitations
 
-* Это **не DNAT и не проброс портов на другой хост**: правила открывают
-  входящие к клиенту за мостом на его собственном публичном IP. Переадресация
-  «порт WAN → другой адрес LAN» не поддерживается (у клиента нет приватного
-  адреса — NAT в устройстве нет вовсе).
-* `ports` открывает только TCP/UDP на указанных портах. ICMP (ping) в этом
-  режиме не проходит — для диагностики канала нужен `all` или отдельное
-  правило `proto icmp`.
-* Политика привязана к IP клиента: пока сессия не поднята, правил нет; при
-  смене IP правило переезжает на новый адрес в том же `ifup`.
-* Смена режима не рвёт уже установленные соединения: записи conntrack живут до
-  истечения таймаутов. Новые соединения после `none` не проходят.
-* Режим не заменяет файрвол клиента: устройство лишь перестаёт фильтровать
-  транзит в сторону клиента; что клиент слушает и кому отвечает — его дело.
+* This is **not DNAT or port forwarding to another host**: the rules open inbound
+  access to the client behind the bridge on its own public IP. Redirection “WAN port →
+  another LAN address” is not supported (the client has no private address — the device
+  has no NAT at all).
+* `ports` opens only TCP/UDP on the specified ports. ICMP (ping) does not pass in this
+  mode — channel diagnostics require `all` or a separate `proto icmp` rule.
+* The policy is tied to the client IP: while the session is down, there are no rules;
+  on an IP change, the rule moves to the new address in the same `ifup`.
+* Changing the mode does not break established connections: conntrack entries live
+  until their timeouts expire. New connections after `none` do not pass.
+* The mode does not replace the client firewall: the device merely stops filtering
+  forwarding toward the client; what the client listens on and whom it answers is its
+  own responsibility.
 
-## 14. Флап WAN: сдвиг редиала сессий (карта S16)
+## 14. WAN flap: staggering session redials (S16 work item)
 
-### 14.1 Что происходит при флапе `eth0`
+### 14.1 What happens during an `eth0` flap
 
-Флап — короткая потеря carrier на порту провайдера: переподключение патч-корда,
-дребезг линка, перезагрузка вышестоящего оборудования. Последовательность:
+A flap is a brief loss of carrier on the provider port: reconnecting a patch cord,
+link bouncing, or rebooting upstream equipment. Sequence:
 
-1. carrier пропал → netifd снимает PPPoE-интерфейсы **всех** сессий на этом
-   порту (и macvlan spoof-сессий — они висят на том же `eth0`) и шлёт hotplug
-   `ifdown` по каждой (повод карты S16: при флапе `eth0` сессии падали разом);
-2. hotplug движка на каждом `ifdown` делает `pb_session_down` (снимает адрес
-   шлюза, правило, маршрут, ARP, выдачи DHCP, MSS-clamp) и `pb_redial_event`;
-3. `pb_redial_event` назначает паузу и гасит автоподъём (`ifdown` сессии →
-   `autostart=false` в netifd) — иначе netifd начал бы набирать немедленно;
-4. carrier вернулся: каждый таймер в свой срок поднимает свою сессию
-   (`ubus call network.interface.<сессия> up`);
-5. сессии поднимаются (провайдер может выдать другие IP) → hotplug `ifup`
-   раскладывает адрес, правило, выдачи и правила входящих заново (§2, §13).
+1. carrier lost → netifd brings down the PPPoE interfaces of **all** sessions on this
+   port (including macvlan spoofing sessions — they sit on the same `eth0`) and sends
+   hotplug `ifdown` for each (the reason for the S16 work item: during an `eth0` flap,
+   sessions failed together);
+2. the engine hotplug handler runs `pb_session_down` on each `ifdown` (removes gateway
+   address, rule, route, ARP, DHCP assignments, MSS clamp) and `pb_redial_event`;
+3. `pb_redial_event` schedules a delay and suppresses automatic setup (session
+   `ifdown` → `autostart=false` in netifd) — otherwise netifd would start dialing
+   immediately;
+4. carrier returns: each timer brings up its own session at its own deadline (`ubus
+   call network.interface.<session> up`);
+5. sessions come up (the provider may assign different IPs) → hotplug `ifup` renders
+   the address, rule, assignments, and inbound rules again (§2, §13).
 
-Дефект, ради которого сделана карта S16: паузы у всех сессий были одинаковы, и
-после флапа PADI всех сессий уходили одним всплеском. Четыре PADI — немного, но
-при дребезге линка всплеск повторяется, и ограничитель флуда на BRAS может
-начать отбрасывать discovery с этого MAC на минуты: сессии не поднимутся вовсе.
-Пауза против бана (S2-ДОП) этот случай не закрывала — одновременный старт ею не
-разнесён.
+The defect addressed by the S16 work item: all sessions had the same delays, and after
+a flap all sessions' PADI went out in one burst. Four PADI is not many, but when the
+link bounces the burst repeats, and the BRAS flood limiter may start dropping discovery
+from that MAC for minutes: the sessions will not come up at all. The anti-ban delay
+(S2-ДОП) did not cover this case — it did not stagger the simultaneous start.
 
-### 14.2 Механизм: собственный holdoff у каждой сессии
+### 14.2 Mechanism: each session's own holdoff
 
-Формула (i — номер **включённой** сессии, 1..N: тот же номер, что у таблицы
-policy-routing `100+i` и правила входящих, поэтому он стабилен между
-перегенерациями):
+Formula (i is the **enabled** session number, 1..N: the same number as for
+policy-routing table `100+i` and inbound rules, so it is stable across regenerations):
 
 ```
-обычный обрыв:  base_i = min(redial_holdoff      + (i−1) × redial_stagger, redial_max_holdoff)
-отказ auth:     base_i =      redial_auth_holdoff + (i−1) × redial_stagger
+ordinary failure:  base_i = min(redial_holdoff      + (i−1) × redial_stagger, redial_max_holdoff)
+auth failure:      base_i =      redial_auth_holdoff + (i−1) × redial_stagger
 
-пауза перед попыткой n:  delay_i(n) = min(base_i × 2^(n−1), redial_max_holdoff)
+delay before attempt n:  delay_i(n) = min(base_i × 2^(n−1), redial_max_holdoff)
 ```
 
-То есть начальный holdoff сессии сдвинут на (i−1) шагов, а дальше пауза растёт
-×2 **от своего** base_i — «догоняющий» сессии не появляется. Пример для
-умолчаний (`redial_holdoff` 5, `redial_stagger` 3, предел 300) и четырёх сессий:
+That is, the session's initial holdoff is shifted by (i−1) steps, and then the delay
+grows ×2 **from its own** base_i — no “catch-up” session appears. Example for defaults
+(`redial_holdoff` 5, `redial_stagger` 3, limit 300) and four sessions:
 
-| сессия | 1-я пауза | 2-я | 3-я | 4-я | … |
+| session | 1st delay | 2nd | 3rd | 4th | … |
 |---|---|---|---|---|---|
-| wan1 | 5 | 10 | 20 | 40 | … до 300 |
-| wan2 | 8 | 16 | 32 | 64 | … до 300 |
-| wan3 | 11 | 22 | 44 | 88 | … до 300 |
-| wan4 | 14 | 28 | 56 | 112 | … до 300 |
+| wan1 | 5 | 10 | 20 | 40 | … up to 300 |
+| wan2 | 8 | 16 | 32 | 64 | … up to 300 |
+| wan3 | 11 | 22 | 44 | 88 | … up to 300 |
+| wan4 | 14 | 28 | 56 | 112 | … up to 300 |
 
-Куда попадает значение:
+Where the value goes:
 
-* `option holdoff` в секции `proto pppoe` — начальный holdoff этой сессии.
-  `ppp.sh` передаёт его pppd (`holdoff N`), и оно действует, если сессию
-  когда-нибудь переключат на `persist` (§7); заодно это видимое в конфиге
-  описание намерения;
-* собственный таймер движка (`pb_redial_delay` с базой сессии) — именно он
-  держит каденцию повторов, потому что `persist` у pppd не включён (§7).
+* `option holdoff` in the `proto pppoe` section — this session's initial holdoff.
+  `ppp.sh` passes it to pppd (`holdoff N`), and it takes effect if the session is ever
+  switched to `persist` (§7); it also serves as a visible statement of intent in the
+  configuration;
+* the engine's own timer (`pb_redial_delay` with the session base) — this is what
+  controls retry cadence, because pppd `persist` is not enabled (§7).
 
-Почему шаг по умолчанию 3 с:
+Why the default step is 3 s:
 
-* pppd ждёт PADO **5 с** (`PADI_TIMEOUT` в ppp-2.5.2
-  `pppd/plugins/pppoe/pppoe.h`; после каждой неудачи таймаут discovery
-  удваивается — `discovery.c`). Шаг меньше этого окна кладёт первый PADI
-  следующей сессии внутрь ожидания предыдущей: BRAS не видит пачки в один
-  момент, а восстановление остаётся в том же масштабе времени;
-* шаг больше секунды, чтобы кадры соседних сессий не попадали в один и тот же
-  интервал обработки BRAS;
-* четыре сессии разносит на 9 с при базовой паузе 5 с — заметно для
-  ограничителя флуда и незаметно для клиента.
+* pppd waits for PADO for **5 s** (`PADI_TIMEOUT` in ppp-2.5.2
+  `pppd/plugins/pppoe/pppoe.h`; after each failure, the discovery timeout doubles —
+  `discovery.c`). A step shorter than this window places the next session's first PADI
+  inside the previous session's wait: the BRAS does not see a batch at one instant,
+  while recovery remains on the same time scale;
+* the step is greater than one second so that frames from neighboring sessions do not
+  fall into the same BRAS processing interval;
+* four sessions are spread over 9 s with a base delay of 5 s — noticeable to the flood
+  limiter and imperceptible to the client.
 
-Значение настраиваемое (`0..60`): `0` выключает сдвиг — прежнее поведение.
+The value is configurable (`0..60`): `0` disables staggering — previous behavior.
 
-### 14.3 Сторож релея при флапе
+### 14.3 Relay guard during a flap
 
-Флап netdev-таблицу сторожа не снимает: `pb_relay_wan_guard_clear` вызывается
-только при выключенном релее и в `teardown` движка, а события сессий трогают
-лишь `inet`-таблицу MSS-clamp. После возврата carrier hotplug wan/lan
-(`pb_relay_iface_event` → `pb_relay_apply`) переставляет сторож одной
-транзакцией — окна «сторож снят, правило ещё не встало» нет (§13.7, S9).
+A flap does not remove the guard's netdev table: `pb_relay_wan_guard_clear` is called
+only when the relay is disabled and during engine `teardown`, while session events
+touch only the `inet` MSS-clamp table. After carrier returns, wan/lan hotplug
+(`pb_relay_iface_event` → `pb_relay_apply`) reinstalls the guard in one transaction —
+there is no window where “the guard is removed but the rule is not yet installed”
+(§13.7, S9).
 
-### 14.4 Диагностика
+### 14.4 Diagnostics
 
-* `status`: строка `переподключение: пауза 5s ×2 до 300s, сдвиг 3s на сессию,
-  после отказа аутентификации 600s`;
-* строки `пауза: wan_i причина fail повтор через N с` — при флапе сроки у
-  сессий **разные**, и это норма (сдвиг), а не сбой;
-* нужен одновременный набор (например, BRAS плохо переносит растянутый
-  возврат): `option redial_stagger '0'` + `reload`;
-* сессия поднялась, а соседняя ещё ждёт свою паузу — так и задумано; ждать
-  `(i−1)×redial_stagger` секунд или `reload` движка.
+* `status`: line `переподключение: пауза 5s ×2 до 300s, сдвиг 3s на сессию, после
+  отказа аутентификации 600s`;
+* lines `пауза: wan_i причина fail повтор через N с` — during a flap, session deadlines
+  are **different**, and this is normal (staggering), not a malfunction;
+* if simultaneous dialing is needed (for example, the BRAS tolerates a stretched return
+  poorly): `option redial_stagger '0'` + `reload`;
+* one session is up while a neighbor is still waiting for its delay — this is by
+  design; wait `(i−1)×redial_stagger` seconds or `reload` the engine.
 
-### 14.5 Проверки
+### 14.5 Checks
 
-| Проверка | Что покрывает |
+| Check | Coverage |
 |---|---|
-| `tests/pppoe-engine-test.sh` T47 | генерация: `option holdoff` у сессий разный и монотонный (`holdoff + (i−1)×stagger`), номер пересчитывается при выключении сессии (как `table`/`pref`), `stagger 0` — сдвига нет, начальная пауза ограничена `redial_max_holdoff`, рост ×2 от паузы своей сессии, auth-пауза со сдвигом |
-| `tests/pppoe-engine-test.sh` T48 | имитация флапа (мок netifd): все четыре сессии уходят в down, паузы разные и монотонные, автоподъём подавлен у всех, по возвращении carrier каждая набирает ровно один раз в свой срок, никто не потерян (правила и выдачи DHCP всех четырёх), сторож релея флап переживает |
-| `tests/pppoe-engine-test.sh` T49 | смена IP после редиала (регрессия S2): правило, ARP, выдача DHCP и правило входящих следуют за новым адресом, старых записей нет, аренда сброшена |
-| `tests/pppoe-engine-test.sh` T50 | отрицательный контроль: `stagger 0` выключает сдвиг, мусор в настройке → умолчание и запись в лог, неизвестная сессия — без сдвига, сессии не набирают раньше своей паузы, auth-пауза сдвигом не сокращается |
+| `tests/pppoe-engine-test.sh` T47 | generation: sessions have different monotonic `option holdoff` (`holdoff + (i−1)×stagger`), the number is recalculated when a session is disabled (like `table`/`pref`), `stagger 0` — no stagger, initial delay limited by `redial_max_holdoff`, growth ×2 from the session's own delay, auth delay staggered |
+| `tests/pppoe-engine-test.sh` T48 | flap simulation (netifd mock): all four sessions go down, delays are different and monotonic, automatic setup is suppressed for all, after carrier returns each dials exactly once at its own deadline, none is lost (rules and DHCP assignments of all four), relay guard survives the flap |
+| `tests/pppoe-engine-test.sh` T49 | IP change after redial (S2 regression): rule, ARP, DHCP assignment, and inbound rule follow the new address, no old entries, lease reset |
+| `tests/pppoe-engine-test.sh` T50 | negative control: `stagger 0` disables staggering, invalid setting → default and log entry, unknown session — no stagger, sessions do not dial before their delay, auth delay is not shortened by staggering |
 
-### 14.6 Границы
+### 14.6 Limitations
 
-* Сдвиг **детерминированный** (по номеру сессии), а не случайный джиттер: он
-  воспроизводим и проверяем. Цена — сессии, упавшие не одновременно, всё равно
-  получают паузу по своему номеру, а не по порядку падения.
-* `redial_max_holdoff` уравнивает паузы на поздних попытках (`min()` в
-  формуле): через несколько удвоений все упираются в предел. Это свойство
-  предела, а не дефект: важно разнести первый всплеск.
-* Сдвиг не меняет счётчик неудач и решение «повторять/нет» — только срок
-  первой попытки.
-* Отказ аутентификации тоже сдвигается (`redial_auth_holdoff` + (i−1)×шаг):
-  защита от бана не ослабляется (пауза не короче базовой), но первая попытка
-  соседних сессий наступает на секунды позже.
-* Пока идёт пауза, автоподъём сессии подавлен; вернуть номер раньше срока —
-  `reload`/`apply` движка или `ifup <сессия>` вручную (§2.1).
+* The stagger is **deterministic** (by session number), not random jitter: it is
+  reproducible and testable. The price is that sessions that did not fail simultaneously
+  still receive a delay according to their number rather than their failure order.
+* `redial_max_holdoff` equalizes delays on later attempts (`min()` in the formula):
+  after several doublings, all reach the limit. This is a property of the limit, not a
+  defect: the important thing is to spread out the first burst.
+* Staggering does not change the failure counter or the “retry/not” decision — only the
+  time of the first attempt.
+* Authentication failure is also staggered (`redial_auth_holdoff` + (i−1)×step):
+  anti-ban protection is not weakened (the delay is no shorter than the base), but
+  neighboring sessions' first attempts occur seconds later.
+* While the delay is in effect, automatic session setup is suppressed; to restore
+  dialing earlier — engine `reload`/`apply` or manual `ifup <session>` (§2.1).
 
-## 15. Живучесть при флапе LAN-порта (карта S17)
+## 15. Surviving a LAN port flap (S17 work item)
 
-### 15.1 Что теряется, а что нет
+### 15.1 What is lost and what is not
 
-Флап клиентского порта — переткнутый кабель, перезагрузка коммутатора, пере-
-энумерация USB-адаптера `eth1` (RTL8153). Разбор по частям (проверено на живом
-ядре в `tests/lan-flap-netns-test.sh`):
+A client-port flap means a replugged cable, a switch reboot, or re-enumeration of the
+`eth1` USB adapter (RTL8153). Component-by-component analysis (verified on a live kernel
+in `tests/lan-flap-netns-test.sh`):
 
-| Что | Судьба при флапе | Почему |
+| What | Fate during a flap | Why |
 |---|---|---|
-| аренды клиентов | **живут** | файл `$PB_DNSMASQ_LEASES` (tmpfs), dnsmasq его не переписывает при потере carrier |
-| инстанс dnsmasq `clients` | **живёт** | отдельный процесс под procd (`respawn`), `--bind-dynamic` сам отслеживает адреса интерфейса; перезапускается только при изменении конфигурации |
-| конфигурация выдачи | **живёт** | файл `$PB_DNSMASQ_FILE`, генерируется движком |
-| адреса шлюзов на `br-lan` | **живут при потере carrier** | адрес на административно поднятом устройстве carrier не теряет |
-| policy-routing (`ip rule` + таблица `100+i`) | **живут** | правила и маршруты не привязаны к carrier |
-| статические ARP клиентов | **снимаются ядром** вместе с портом (даже `nud permanent`) | поведение ядра при уходе последнего порта моста; связь не рвётся — первый обратный пакет разрешается обычным ARP |
-| адреса и ARP после **пересоздания** `br-lan` | **пропадают** | `br-lan` — устройство netifd: он удаляет мост вместе с последним портом и создаёт заново, а адреса шлюзов и ARP ставит ТОЛЬКО движок (в UCI их нет) |
+| client leases | **survive** | `$PB_DNSMASQ_LEASES` file (tmpfs); dnsmasq does not rewrite it on carrier loss |
+| dnsmasq `clients` instance | **survives** | separate process under procd (`respawn`); `--bind-dynamic` tracks interface addresses itself; restarted only when the configuration changes |
+| assignment configuration | **survives** | `$PB_DNSMASQ_FILE`, generated by the engine |
+| gateway addresses on `br-lan` | **survive carrier loss** | an address on an administratively up device does not lose carrier |
+| policy routing (`ip rule` + table `100+i`) | **survives** | rules and routes are not tied to carrier |
+| client static ARP entries | **removed by the kernel** together with the port (even `nud permanent`) | kernel behavior when the bridge's last port leaves; connectivity is not interrupted — the first return packet is resolved by ordinary ARP |
+| addresses and ARP after `br-lan` is **recreated** | **disappear** | `br-lan` is a netifd device: netifd deletes the bridge together with its last port and recreates it, while ONLY the engine assigns gateway addresses and ARP (they are not in UCI) |
 
-Последняя строка — причина карты. Без адреса шлюза dnsmasq не обслуживает
-диапазон: у него нет адреса в этой сети, и клиент не получает ничего (в логе
-`DHCP packet received on br-lan which has no address`; проверено в netns).
-Без статического ARP обратный трафик ищет клиента обычным ARP — работает, но
-теряется защита от клиентов, не отвечающих на unicast-пробы (§2).
+The last row is the reason for the work item. Without a gateway address, dnsmasq does
+not serve the range: it has no address in that network, and the client receives nothing
+(log `DHCP packet received on br-lan which has no address`; verified in netns). Without
+static ARP, return traffic finds the client through ordinary ARP — this works, but the
+protection for clients that do not answer unicast probes is lost (§2).
 
-### 15.2 Механизм: `pb_lan_reconcile`
+### 15.2 Mechanism: `pb_lan_reconcile`
 
-Восстановление идёт не из конфигурации, а из **состояния поднятых сессий**
-(`$PB_STATE_DIR/session.*`: IP, шлюз, маска, MAC привязки, таблица, pref):
+Recovery is based not on the configuration, but on the **state of established sessions**
+(`$PB_STATE_DIR/session.*`: IP, gateway, mask, binding MAC, table, pref):
 
-1. адрес шлюза `addr replace <шлюз>/<маска> dev <lan_device>` — если его нет;
-2. статический ARP клиента (`neigh replace <IP> lladdr <MAC> nud permanent`);
-3. маршрут `default dev <туннель> table 100+i` и правило `from <IP>/32 lookup
-   100+i` — если пропали (правило добавляется только при отсутствии: `ip rule
-   add` не дедуплицирует);
-4. выдачи DHCP: `pb_apply_dnsmasq` (файл не менялся — инстанс не трогается);
-5. сторож процесса dnsmasq — `pb_dnsmasq_ensure` (§15.3);
-6. `rp_filter=2` (и `proxy_arp`, если включён) на `lan_device` — у
-   пересозданного моста sysctl сброшены в умолчания;
-7. MSS-clamp (`pb_nft_apply`).
+1. gateway address `addr replace <gateway>/<mask> dev <lan_device>` — if absent;
+2. client static ARP (`neigh replace <IP> lladdr <MAC> nud permanent`);
+3. route `default dev <tunnel> table 100+i` and rule `from <IP>/32 lookup 100+i` — if
+   missing (the rule is added only when absent: `ip rule add` does not deduplicate);
+4. DHCP assignments: `pb_apply_dnsmasq` (if the file is unchanged, the instance is not
+   touched);
+5. dnsmasq process guard — `pb_dnsmasq_ensure` (§15.3);
+6. `rp_filter=2` (and `proxy_arp`, if enabled) on `lan_device` — a recreated bridge's
+   sysctls are reset to defaults;
+7. MSS clamp (`pb_nft_apply`).
 
-Функция идемпотентна: каждый шаг сначала проверяет фактическое состояние
-(`pb_lan_addr_present`, `pb_lan_rule_present`, `pb_lan_route_present`) и
-пишет только недостающее. Повторный вызов не дублирует адреса и правила и
-ничего не перезапускает.
+The function is idempotent: each step first checks actual state (`pb_lan_addr_present`,
+`pb_lan_rule_present`, `pb_lan_route_present`) and writes only what is missing. A
+repeated call duplicates neither addresses nor rules and restarts nothing.
 
-Точка вызова — `/etc/hotplug.d/iface/99-pppoe-bridge`: на `ifup`/`ifupdate`
-интерфейса, которому принадлежит `settings.lan_device` (в образе `lan` →
-`br-lan`; имя ищется через `pb_iface_for_dev`, как у релея). На `ifdown`/`free`
-движок только пишет строку в лог: состояние сессий остаётся, вернуть его —
-дело следующего подъёма. Чужой интерфейс не трогается (`pb_lan_iface_event`).
+The call site is `/etc/hotplug.d/iface/99-pppoe-bridge`: on `ifup`/`ifupdate` of the
+interface that owns `settings.lan_device` (in the image, `lan` → `br-lan`; the name is
+found through `pb_iface_for_dev`, as for the relay). On `ifdown`/`free`, the engine only
+writes a log line: session state remains, and restoring it is the job of the next setup.
+An unrelated interface is not touched (`pb_lan_iface_event`).
 
-### 15.3 dnsmasq: почему на флапе его не перезапускают
+### 15.3 dnsmasq: why it is not restarted on a flap
 
-Инстанс `clients` — отдельный процесс (`/etc/init.d/dnsmasq` → procd,
-`respawn`) с `--bind-dynamic`: адрес появился/исчез на интерфейсе — dnsmasq
-открывает/закрывает сокет сам, без перезапуска. Поэтому `pb_lan_reconcile`
-перезапускает сервис только если изменился сгенерированный файл (`pb_gen_dnsmasq`
-вернул 0), а при флапе конфигурация не меняется. Аренды при этом лежат в файле
-и переживают даже перезапуск. Рестарта по событию моста нет и у самого
-dnsmasq: `add_interface_trigger` в `dnsmasq.init` подписывает на интерфейс
-только секции `config dhcp` с `ignore 0`, а `config dhcp 'lan'` в образе —
-`ignore '1'` (DHCP клиентского сегмента ведёт инстанс `clients`, а не секция
-`lan`).
+The `clients` instance is a separate process (`/etc/init.d/dnsmasq` → procd, `respawn`)
+with `--bind-dynamic`: when an address appears/disappears on the interface, dnsmasq
+opens/closes the socket itself, without a restart. Therefore `pb_lan_reconcile`
+restarts the service only if the generated file changed (`pb_gen_dnsmasq` returned 0),
+and the configuration does not change during a flap. Leases reside in the file and
+survive even a restart. dnsmasq itself also has no restart on a bridge event:
+`add_interface_trigger` in `dnsmasq.init` subscribes to the interface only for `config
+dhcp` sections with `ignore 0`, while `config dhcp 'lan'` in the image has `ignore '1'`
+(the client segment's DHCP is handled by the `clients` instance, not the `lan`
+section).
 
-Сторож `pb_dnsmasq_ensure` закрывает другую дыру: procd поднимает только
-**упавший** процесс, а инстанс, остановленный командой (прерванное применение,
-ручной `stop`) или убитый OOM, сам не вернётся. Проверка — pid-файл
-`/var/run/dnsmasq/dnsmasq.clients.pid` + имя процесса (`comm = dnsmasq`), чтобы
-pid после перезагрузки не был принят за чужой; при отсутствии — `start clients`.
-Аренды в файле, поэтому подъём ничего не теряет.
+Guard `pb_dnsmasq_ensure` closes another hole: procd restarts only a **crashed**
+process, while an instance stopped by a command (interrupted application, manual
+`stop`) or killed by OOM will not return by itself. The check uses pid file
+`/var/run/dnsmasq/dnsmasq.clients.pid` + process name (`comm = dnsmasq`) so that a pid
+left after reboot is not mistaken for another process; if absent — `start clients`.
+Leases are in the file, so startup loses nothing.
 
-### 15.4 Диагностика
+### 15.4 Diagnostics
 
-* `status`: строка `dnsmasq: инстанс 'clients', конфигурация …`; после
-  восстановления в лог уходит `lan: LAN-сторона восстановлена по состоянию
-  сессий (адресов N, ARP N, правил N; сессий N)`;
-* отсутствие адреса у моста видно в `doctor`/логе строкой dnsmasq
-  `DHCP packet received on br-lan which has no address` (это не отказ dnsmasq —
-  токен причины остаётся `none`, а лечится восстановлением адреса, §15.2);
-* ручная проверка: `ip addr show dev br-lan` (адреса шлюзов),
-  `ip neigh show dev br-lan` (ARP клиентов), `ip rule show` и
-  `ip route show table 101` (policy-routing);
-* вернуть LAN-сторону руками, не дожидаясь события: `/etc/init.d/pppoe-bridge
-  apply` (переприменяет адреса, ARP, правила и sysctl по живым сессиям) — или
-  `pb_lan_reconcile` из шелла с подключённой библиотекой (это же делает hotplug,
-  плюс сторож процесса dnsmasq);
+* `status`: line `dnsmasq: инстанс 'clients', конфигурация …`; after recovery, the log
+  receives `lan: LAN-сторона восстановлена по состоянию сессий (адресов N, ARP N,
+  правил N; сессий N)`;
+* a missing bridge address is visible in `doctor`/the log through the dnsmasq line
+  `DHCP packet received on br-lan which has no address` (this is not a dnsmasq failure —
+  the cause token remains `none`, and the remedy is address restoration, §15.2);
+* manual check: `ip addr show dev br-lan` (gateway addresses), `ip neigh show dev
+  br-lan` (client ARP), `ip rule show`, and `ip route show table 101` (policy routing);
+* restore the LAN side manually without waiting for an event:
+  `/etc/init.d/pppoe-bridge apply` (reapplies addresses, ARP, rules, and sysctls for
+  live sessions) — or `pb_lan_reconcile` from the shell with the library loaded (this is
+  what hotplug does, plus the dnsmasq process guard);
 
-### 15.5 Проверки
+### 15.5 Checks
 
-| Проверка | Что покрывает |
+| Check | Coverage |
 |---|---|
-| `tests/pppoe-engine-test.sh` T51 | флап моста (мок netifd): адреса шлюзов и ARP возвращаются из состояния, правило и маршрут восстанавливаются; аренды и файл выдачи не меняются, инстанс dnsmasq не перезапускается; повторный вызов побитово ничего не меняет; опущенная сессия не возвращается; сторож поднимает мёртвый инстанс и не трогает живой; hotplug вызывает восстановление только на событии моста |
-| `tests/lan-flap-netns-test.sh` | живое ядро: настоящий dnsmasq и udhcpc в netns. C1 — движок собирает LAN-сторону, привязанный MAC получает IP сессии; C2 — чужой MAC игнорируется; C3 — флап порта: dnsmasq не умирает (тот же pid), адрес/правило/маршрут и аренды переживают потерю carrier, после возврата аренда выдаётся снова, ARP возвращается восстановлением; C4 — пересозданный мост: **отрицательный контроль** (без восстановления клиент не получает ничего, в логе dnsmasq «which has no address»); C5 — восстановление: та же аренда снова выдаётся, dnsmasq не перезапускался (bind-dynamic подхватил адрес) |
+| `tests/pppoe-engine-test.sh` T51 | bridge flap (netifd mock): gateway addresses and ARP are restored from state, rule and route are recovered; leases and the assignment file do not change, dnsmasq instance is not restarted; repeated call changes nothing bitwise; a down session is not restored; the guard starts a dead instance and leaves a live one alone; hotplug invokes recovery only on a bridge event |
+| `tests/lan-flap-netns-test.sh` | live kernel: real dnsmasq and udhcpc in netns. C1 — engine assembles the LAN side, bound MAC receives the session IP; C2 — unrelated MAC is ignored; C3 — port flap: dnsmasq does not die (same pid), address/rule/route and leases survive carrier loss, after return the lease is issued again, ARP is returned by recovery; C4 — recreated bridge: **negative control** (without recovery the client receives nothing, dnsmasq log says “which has no address”); C5 — recovery: the same lease is issued again, dnsmasq was not restarted (bind-dynamic picked up the address) |
 
-### 15.6 Границы
+### 15.6 Limitations
 
-* `pb_lan_reconcile` не создаёт мост: если `br-lan` ещё нет, он пишет строку в
-  лог и откладывает восстановление — событие придёт, когда netifd мост создаст.
-* carrier-only события netifd в `hotplug.d` **не отдаёт**
-  (`interface-event.c`: «no hotplug.d calls for link up»), а при
-  `force_link '1'` интерфейс на потере carrier не опускается. Поэтому
-  потерянный при флапе статический ARP движок восстановит на ближайшем событии
-  интерфейса (`ifup`/`ifupdate`) или `reload`/`apply` — а не мгновенно. На
-  связь это не влияет (обычный ARP), но для клиента, не отвечающего на
-  ARP-пробы, окно есть. Если живая приёмка покажет, что netifd не шлёт
-  `ifupdate` и после пере-энумерации USB-адаптера, лечение — периодический
-  вызов `pb_lan_reconcile` из надзора (функция для этого готова: без состояния
-  она no-op, повторный вызов ничего не дублирует).
-* Восстановление опирается на `/tmp/pppoe-bridge/session.*`. После перезагрузки
-  состояния нет — но там и восстанавливать нечего: сессии поднимаются заново и
-  раскладывают LAN-сторону сами.
-* Правило policy-routing переключается на время восстановления
-  (`rule add` только при отсутствии) — окна без правила у живой сессии нет.
+* `pb_lan_reconcile` does not create the bridge: if `br-lan` does not exist yet, it
+  writes a log line and defers recovery — the event will arrive when netifd creates the
+  bridge.
+* netifd does **not** deliver carrier-only events to `hotplug.d` (`interface-event.c`:
+  “no hotplug.d calls for link up”), and with `force_link '1'`, the interface is not
+  brought down on carrier loss. Therefore static ARP lost during a flap will be restored
+  by the engine at the next interface event (`ifup`/`ifupdate`) or `reload`/`apply` —
+  not instantly. This does not affect connectivity (ordinary ARP), but there is a window
+  for a client that does not answer ARP probes. If on-device acceptance shows that
+  netifd does not send `ifupdate` even after USB adapter re-enumeration, the remedy is
+  periodic invocation of `pb_lan_reconcile` from supervision (the function is ready for
+  this: without state it is a no-op, and a repeated call duplicates nothing).
+* Recovery relies on `/tmp/pppoe-bridge/session.*`. After reboot there is no state — but
+  there is also nothing to restore: sessions are established anew and render the LAN
+  side themselves.
+* The policy-routing rule is switched during recovery (`rule add` only when absent) —
+  there is no window without a rule for a live session.
 
-## 16. «Залипшая» сессия BRAS после обрыва канала (карта S18)
+## 16. “Stale” BRAS session after a channel failure (S18 work item)
 
-### 16.1 Что происходит на стороне BRAS
+### 16.1 What happens on the BRAS side
 
-PPPoE-сессия живёт на BRAS до явного разрыва: пока сессия висит, новый вход тем
-же логином BRAS считает вторым подключением. Штатный способ снять сессию —
-кадр PADT, но он **не гарантирован**:
+A PPPoE session lives on the BRAS until an explicit disconnect: while the session
+exists, the BRAS considers a new login with the same username to be a second connection.
+The standard way to remove a session is a PADT frame, but it is **not guaranteed**:
 
-* PADT — один кадр без повторов (`ppp-2.5.2`, `pppd/plugins/pppoe/common.c`:
-  `sendPADT` → `sendPacket` — один `send(2)`; ошибка только пишется в журнал
-  строкой `error sending pppoe packet`, а строка `Sent PADT` печатается в любом
-  случае, поэтому по журналу нельзя судить, ушёл кадр или нет);
-* при оборванном линке кадр не покидает устройство (нет carrier'а — передавать
-  нечего), а pppd при уже повисшей линии PADT вообще не отправляет:
-  `pppd/auth.c:753` — `if (devfd >= 0 && the_channel->disconnect)` с
-  комментарием «XXX we may not be able to do this if the line has hung up!».
-  Если провайдерский интерфейс пересоздан/погашен (флап, `ifdown` устройства),
-  канал уже закрыт — `disconnect` не вызывается;
-* `kill -9` pppd, снятие модуля `pppoe`, потеря питания — тоже без PADT.
+* PADT is one frame without retransmissions (`ppp-2.5.2`,
+  `pppd/plugins/pppoe/common.c`: `sendPADT` → `sendPacket` — one `send(2)`; an error is
+  only logged as `error sending pppoe packet`, while `Sent PADT` is printed in any case,
+  so the log cannot tell whether the frame was sent);
+* on a broken link, the frame does not leave the device (no carrier — nothing to
+  transmit on), and with an already hung-up line pppd does not send PADT at all:
+  `pppd/auth.c:753` — `if (devfd >= 0 && the_channel->disconnect)` with the comment
+  “XXX we may not be able to do this if the line has hung up!”. If the provider
+  interface was recreated/brought down (flap, device `ifdown`), the channel is already
+  closed — `disconnect` is not called;
+* `kill -9` of pppd, removal of the `pppoe` module, and power loss also occur without
+  PADT.
 
-Итог: BRAS держит старую сессию до СВОЕГО таймаута (LCP-эхо со своей стороны +
-RADIUS accounting), а наш новый набор тем же логином отбивает — наблюдалось
-вживую 18.10.2026 как отказ аутентификации «уже авторизован». Простой при этом
-измеряется минутами, а не секундами.
+Result: the BRAS retains the old session until ITS OWN timeout (LCP echo from its side +
+RADIUS accounting) and rejects our new dial with the same username — observed live on
+18.10.2026 as an “already authorized” authentication failure. Downtime in this case is
+measured in minutes, not seconds.
 
-### 16.2 Почему отказ нельзя опознать по самому отказу
+### 16.2 Why the failure cannot be identified from the failure itself
 
-| Признак | «BRAS держит старую сессию» | «неверный пароль» | Различимо? |
+| Indicator | “BRAS retains old session” | “incorrect password” | Distinguishable? |
 |---|---|---|---|
-| код pppd | 19 `EXIT_AUTH_TOPEER_FAILED` (`pppd/pppd.h:112`) | тот же 19 | **нет** |
-| код netifd | `AUTH_TOPEER_FAILED` (`ppp.sh`: `19) AUTH_TOPEER_FAILED`) | тот же | **нет** |
-| строка журнала | `PAP authentication failed` (`pppd/upap.c:519`) / `CHAP authentication failed` | та же | **нет** |
-| текст от BRAS | `Remote message: …` (`pppd-private.h:533` — печатается сообщение Auth-Nak) | тоже `Remote message`, часто пустое | **нет**: текст произвольный, зависит от вендора и RADIUS `Reply-Message`, парсить его нельзя |
-| тайминг | Auth-Nak сразу после LCP | Auth-Nak сразу после LCP | **нет** |
+| pppd code | 19 `EXIT_AUTH_TOPEER_FAILED` (`pppd/pppd.h:112`) | same 19 | **no** |
+| netifd code | `AUTH_TOPEER_FAILED` (`ppp.sh`: `19) AUTH_TOPEER_FAILED`) | same | **no** |
+| log line | `PAP authentication failed` (`pppd/upap.c:519`) / `CHAP authentication failed` | same | **no** |
+| text from BRAS | `Remote message: …` (`pppd-private.h:533` — the Auth-Nak message is printed) | also `Remote message`, often empty | **no**: the text is arbitrary, depends on the vendor and RADIUS `Reply-Message`, and cannot be parsed |
+| timing | Auth-Nak immediately after LCP | Auth-Nak immediately after LCP | **no** |
 
-Других кодов у этого сценария нет: и «занято», и «неверный пароль» — это
-PAP/CHAP-Nak. Поэтому карта S18 **не** делает вид, что распознаёт отказ, и не
-вводит парсинг текста BRAS. Различается не отказ, а **контекст** (см. 16.3).
+There are no other codes for this scenario: both “busy” and “incorrect password” are
+PAP/CHAP-Nak. Therefore the S18 work item does **not** pretend to recognize the failure
+and does not introduce parsing of BRAS text. What is distinguished is not the failure,
+but the **context** (see 16.3).
 
-### 16.3 Механизм: короткая пауза по локальному контексту
+### 16.3 Mechanism: short delay based on local context
 
-Движок помнит по каждой сессии три факта в `/tmp/pppoe-bridge/stale.<сессия>`.
-Файл появляется **только** тогда, когда работавшая сессия оборвалась не по нашей
-просьбе (у сессии был адрес, а причина падения — не `USER_REQUEST`), поэтому на
-здоровом устройстве состояния S18 нет вовсе.
+The engine remembers three facts per session in `/tmp/pppoe-bridge/stale.<session>`.
+The file appears **only** when a working session fails without our request (the session
+had an address, and the failure cause is not `USER_REQUEST`), so a healthy device has
+no S18 state at all.
 
-| Ключ | Когда пишется | Зачем |
+| Key | When written | Purpose |
 |---|---|---|
-| `STALE_BROKE_AT` | `pb_session_down` при обрыве работавшей сессии | сессия РАБОТАЛА (был адрес) и оборвалась не по нашей просьбе — именно тогда PADT мог не дойти |
-| `STALE_CREDS` | там же | отпечаток (`md5`) логина и пароля на момент обрыва: креды, которыми сессия только что авторизовалась, не могли внезапно стать неверными. Сам пароль в `/tmp` не пишется |
-| `STALE_N` | при выдаче короткой паузы | сколько коротких пауз уже израсходовано по этому разрыву |
+| `STALE_BROKE_AT` | `pb_session_down` when a working session fails | session WAS WORKING (had an address) and failed without our request — exactly when PADT might not have arrived |
+| `STALE_CREDS` | same place | fingerprint (`md5`) of the username and password at the time of failure: credentials with which the session had just authenticated could not suddenly become incorrect. The password itself is not written to `/tmp` |
+| `STALE_N` | when a short delay is assigned | how many short delays have already been used for this failure |
 
-Отказ аутентификации считается похожим на залипшую сессию, если одновременно:
+An authentication failure is considered consistent with a stale session if both
+conditions hold:
 
-1. есть отметка обрыва работавшей сессии (`STALE_BROKE_AT`), и он не старше
-   `redial_stale_window` (умолчание 600 с) — «свежий флап»;
-2. логин и пароль с момента обрыва **не менялись** (`STALE_CREDS`).
+1. there is a record of a working session's failure (`STALE_BROKE_AT`), and it is no
+   older than `redial_stale_window` (default 600 s) — a “fresh flap”;
+2. the username and password **have not changed** since the failure (`STALE_CREDS`).
 
-Тогда пауза считается по своей лестнице:
+Then the delay follows its own ladder:
 
 ```
-base = redial_stale_holdoff + (i−1) × redial_stagger        (умолчание 60 с)
-cap  = redial_auth_holdoff + (i−1) × redial_stagger         (умолчание 600 с)
-delay(n) = min(base × 2^(n−1), cap)                          n — номер короткой паузы
+base = redial_stale_holdoff + (i−1) × redial_stagger        (default 60 s)
+cap  = redial_auth_holdoff + (i−1) × redial_stagger         (default 600 s)
+delay(n) = min(base × 2^(n−1), cap)                          n — short-delay number
 ```
 
-то есть при умолчаниях **60, 120, 240, 480, 600, 600…**: подозрение даёт не одну
-попытку «в лоб», а несколько, пока BRAS не отпустит старую сессию, после чего
-поведение возвращается к прежнему (`redial_auth_holdoff`). Счётчик коротких пауз
-обнуляется успешным подъёмом (`pb_session_up` удаляет файл) и новым обрывом.
+That is, with defaults: **60, 120, 240, 480, 600, 600…**: suspicion produces not one
+“head-on” attempt but several, until the BRAS releases the old session, after which
+behavior returns to the previous one (`redial_auth_holdoff`). The short-delay counter
+is reset by successful setup (`pb_session_up` deletes the file) and by a new failure.
 
-Почему это не удлиняет флуд PAP/CHAP к BRAS (главное требование карты):
-лестница **сходится** к `redial_auth_holdoff`, то есть добавляет четыре короткие
-паузы (60, 120, 240, 480 с — для первой сессии; у i-й к каждой прибавлен
-(i−1)×`redial_stagger`), а с пятой паузы интервал ровно такой же, как раньше.
-Неверный пароль при стабильном линке, первый набор «с нуля», правка кредов и
-разрыв старше окна короткой паузы не получают вовсе — им, как и раньше,
-`redial_auth_holdoff` (600 с). Отдельно: `USER_REQUEST` (админ остановил сессию,
-`reload`/`apply` движка, наш собственный `ifdown` при подавлении автоподъёма)
-обрывом не считается — отметка не ставится.
+Why this does not increase the PAP/CHAP flood to the BRAS (the work item's main
+requirement): the ladder **converges** to `redial_auth_holdoff`, meaning it adds four
+short delays (60, 120, 240, 480 s — for the first session; for the i-th session,
+(i−1)×`redial_stagger` is added to each), and from the fifth delay the interval is
+exactly the same as before. An incorrect password on a stable link, a first dial “from
+scratch”, credential edits, and a failure older than the window receive no short delay
+at all — as before, they get `redial_auth_holdoff` (600 s). Separately: `USER_REQUEST`
+(administrator stopped the session, engine `reload`/`apply`, our own `ifdown` while
+suppressing automatic setup) is not considered a failure — no record is created.
 
-### 16.4 Диагностика
+### 16.4 Diagnostics
 
-* журнал (`logread | grep pppoe-bridge`): `сессия wan1: отказ аутентификации
-  после обрыва канала — короткая пауза 60 с (подозрение на залипшую сессию
-  BRAS, попытка 1)`;
-* `status` и `doctor` дописывают к строке паузы пометку `[отказ после обрыва
-  канала: возможна залипшая сессия BRAS, короткая пауза]`;
-* в `status` строка политики показывает и новые параметры:
-  `… после обрыва канала — короткая 60s ×2 до неё, окно 600s`.
+* log (`logread | grep pppoe-bridge`): `сессия wan1: отказ аутентификации после обрыва
+  канала — короткая пауза 60 с (подозрение на залипшую сессию BRAS, попытка 1)`;
+* `status` and `doctor` append the marker `[отказ после обрыва канала: возможна
+  залипшая сессия BRAS, короткая пауза]` to the delay line;
+* the policy line in `status` also shows the new parameters: `… после обрыва канала —
+  короткая 60s ×2 до неё, окно 600s`.
 
-### 16.5 Проверки
+### 16.5 Checks
 
-| Проверка | Что покрывает |
+| Check | Coverage |
 |---|---|
-| `tests/pppoe-engine-test.sh` T52 | контекст: сессия работала → обрыв (`HANGUP`, обычная пауза `redial_holdoff`) → отказ аутентификации даёт КОРОТКУЮ паузу `redial_stale_holdoff`, а не auth-паузу; лестница 1→2→4 упирается в auth-паузу и не растёт дальше; успешный подъём удаляет состояние (подозрение снято), здоровый подъём файла не создаёт; автоподъём netifd подавлен и на короткой паузе |
-| `tests/pppoe-engine-test.sh` T53 | отрицательный контроль: (а) сессия ни разу не работала — полная auth-пауза; (б) пароль правили после разрыва — полная; (в) разрыв старше окна — полная; (г) `USER_REQUEST` — не обрыв, отказ после него — полная; (д) мусор в `redial_stale_holdoff`/`redial_stale_window` → умолчания и запись в журнал |
-| `tests/pppoe-engine-test.sh` T54 | флап двух сессий: короткие паузы разные (со сдвигом `redial_stagger`), `status`/`doctor` показывают пометку, по истечении паузы каждая сессия набирает ровно один раз, `stop` движка снимает состояние S18 |
+| `tests/pppoe-engine-test.sh` T52 | context: session worked → failure (`HANGUP`, ordinary `redial_holdoff` delay) → authentication failure produces the SHORT `redial_stale_holdoff` delay rather than the auth delay; the 1→2→4 ladder stops at the auth delay and grows no further; successful setup deletes state (suspicion cleared), healthy setup does not create the file; netifd automatic setup is suppressed during the short delay too |
+| `tests/pppoe-engine-test.sh` T53 | negative control: (a) session has never worked — full auth delay; (b) password edited after the failure — full; (c) failure older than the window — full; (d) `USER_REQUEST` — not a failure, a subsequent rejection gets the full delay; (e) invalid values in `redial_stale_holdoff`/`redial_stale_window` → defaults and a log entry |
+| `tests/pppoe-engine-test.sh` T54 | two-session flap: short delays differ (staggered by `redial_stagger`), `status`/`doctor` show the marker, each session dials exactly once when its delay expires, engine `stop` removes S18 state |
 
-### 16.6 Границы
+### 16.6 Limitations
 
-* PADT повторно **не отправляется**: session-id прошлой сессии нигде не хранится
-  надёжно (он есть только в журнале pppd, в исходниках `Send PADT`), а гонять
-  сырые кадры 0x8863 из shell-движка нечем. Карта лечит симптом — задержку
-  возврата, а не причину.
-* Если BRAS держит старую сессию дольше лестницы (60+120+240+480 ≈ 900 с), все
-  оставшиеся попытки идут с `redial_auth_holdoff` — то есть до 10 минут простоя,
-  как и до карты. Лечится на стороне оператора (таймаут сессии) либо
-  уменьшением `redial_auth_holdoff` осознанно.
-* Текст отказа BRAS (`Remote message:`) не парсится — он произвольный.
-* Подозрение опирается на локальные факты. Если креды изменили на стороне
-  оператора (а не в конфиге), движок их «своими» считает и даст до трёх
-  коротких пауз — это осознанная цена: 3 попытки за ~7 минут вместо 1 за 10.
-* `redial_stale_holdoff`/`redial_stale_window` доступны через UCI (как и
-  `redial_stagger` из S16); полей в форме LuCI у них нет — это отдельная работа.
+* PADT is **not retransmitted**: the previous session's session-id is not reliably
+  stored anywhere (it exists only in the pppd log, in the sources `Send PADT`), and the
+  shell engine has no means of sending raw 0x8863 frames. The work item treats the
+  symptom — delayed recovery — not the cause.
+* If the BRAS retains the old session longer than the ladder (60+120+240+480 ≈ 900 s),
+  all remaining attempts use `redial_auth_holdoff` — that is, up to 10 minutes of
+  downtime, as before the work item. The remedy is on the operator side (session
+  timeout) or a deliberate reduction of `redial_auth_holdoff`.
+* BRAS failure text (`Remote message:`) is not parsed — it is arbitrary.
+* Suspicion relies on local facts. If credentials changed on the operator side (rather
+  than in the configuration), the engine considers them “its own” and allows up to three
+  short delays — a deliberate price: 3 attempts in ~7 minutes instead of 1 in 10.
+* `redial_stale_holdoff`/`redial_stale_window` are available through UCI (like
+  `redial_stagger` from S16); they have no fields in the LuCI form — that is separate
+  work.

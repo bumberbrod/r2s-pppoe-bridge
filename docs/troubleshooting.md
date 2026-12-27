@@ -1,95 +1,97 @@
-# Диагностика отказов R2S PPPoE Bridge (карта S8)
+# R2S PPPoE Bridge Failure Diagnostics (work item S8)
 
-Что делать, когда «не работает», и как за минуту понять причину — без
-SSH-археологии. Решение Александра 15.10.2026: причина отказа должна быть видна
-из веб-интерфейса и одной команды по SSH.
+**English** | [Русский](ru/troubleshooting.md) | [简体中文](zh-CN/troubleshooting.md)
 
-## 1. Куда смотреть
+What to do when “it does not work”, and how to identify the cause in a minute — without
+SSH archaeology. Alexander's decision of 15.10.2026: the failure cause must be visible
+in the web interface and from a single command over SSH.
 
-| Вход | Команда / путь | Что показывает |
+## 1. Where to look
+
+| Input | Command / path | What it shows |
 |---|---|---|
-| LuCI | Services → PPPoE Bridge → **Диагностика** | причина последнего отказа словами, вывод `/etc/init.d/pppoe-bridge status`, регистрация сервиса в procd (встал ли триггер `config.change` — сработает ли «Save & Apply»), таблица сессий, релей, usb-гаджет, хвост лога по тегам |
-| SSH | `/etc/init.d/pppoe-bridge doctor` | то же сводкой в терминал: сессии, привязки с арендами, релей, последний отказ, строки лога |
-| SSH | `logread -f \| grep -E 'pppd\|pppoe-bridge\|pppoe-relay\|dnsmasq\|netifd\|usbgadget'` | живой поток журнала движка и участников тракта |
-| SSH | `/etc/init.d/pppoe-bridge status` | сессии, привязки, туннели, строка релея, паузы повтора |
-| SSH | `ubus call service list '{"name":"pppoe-bridge"}'` | что procd знает о сервисе: инстансы и триггеры |
+| LuCI | Services → PPPoE Bridge → **Diagnostics** | the cause of the latest failure in plain language, output of `/etc/init.d/pppoe-bridge status`, service registration in procd (whether the `config.change` trigger is installed — whether “Save & Apply” will work), session table, relay, USB gadget, and log tail by tags |
+| SSH | `/etc/init.d/pppoe-bridge doctor` | the same information as a terminal summary: sessions, bindings with leases, relay, latest failure, and log lines |
+| SSH | `logread -f \| grep -E 'pppd\|pppoe-bridge\|pppoe-relay\|dnsmasq\|netifd\|usbgadget'` | live log stream from the engine and the components of the data path |
+| SSH | `/etc/init.d/pppoe-bridge status` | sessions, bindings, tunnels, relay line, and retry delays |
+| SSH | `ubus call service list '{"name":"pppoe-bridge"}'` | what procd knows about the service: instances and triggers |
 
-Логи живут в tmpfs и **очищаются при перезагрузке** — если отказ был до ребута,
-снимайте `logread` заранее или смотрите консоль CON3 (1500000).
+Logs reside in tmpfs and are **cleared on reboot** — if the failure occurred before a reboot,
+capture `logread` in advance or inspect console CON3 (1500000).
 
-## 2. Что означают токены причины
+## 2. What the cause tokens mean
 
-Вкладка «Диагностика» и `doctor` называют причину одним из токенов (разбор
-одинаков — `pb_diag_token` в `/usr/lib/pppoe-bridge/common.sh` и тот же разбор в
-rpcd-плагине; совпадение стережёт `tests/procd-doctor-test.sh`):
+The “Diagnostics” tab and `doctor` identify the cause with one of the tokens (the analysis
+is identical — `pb_diag_token` in `/usr/lib/pppoe-bridge/common.sh` and the same analysis in
+the rpcd plugin; consistency is guarded by `tests/procd-doctor-test.sh`):
 
-| Токен | Что случилось | Куда смотреть |
+| Token | What happened | Where to look |
 |---|---|---|
-| `auth` | BRAS отклонил аутентификацию (неверный логин/пароль) | вкладка «Сессии PPPoE»: логин/пароль; после отказа движок держит паузу `redial_auth_holdoff` (600 с) — «Save & Apply» набирает номер сразу. Если отказ пришёл сразу после обрыва канала, а креды не менялись — пометка `[отказ после обрыва канала: возможна залипшая сессия BRAS, короткая пауза]`: движок повторяет по короткой паузе (docs/pppoe-engine.md §16) |
-| `timeout` | BRAS не отвечает (нет ответа на PPPoE-discovery или LCP) | кабель и порт провайдера, занятость линии другим устройством, релей |
-| `peer` | сессию сбросил провайдер (LCP terminated / прекращение по таймауту) | штатный обрыв, движок перенаберёт сам; частые обрывы — к оператору (LCP-эхо) |
-| `decline` | клиент отверг выданный адрес (DHCPDECLINE) | `proxy_arp` (умолчание `0`), второй DHCP/NAT в клиентском сегменте |
-| `dnsmasq` | клиентский сегмент не поднялся / dnsmasq отверг конфигурацию | строки `dnsmasq` в логе, файл `/tmp/dnsmasq.clients.d/pppoe-bridge.conf` |
-| `relay` | релей PPPoE не применился (чаще всего не встал ACL по MAC) | строки `pppoe-bridge`, `/etc/init.d/pppoe-relay status` |
-| `device` | нет устройства/интерфейса (usb-гаджет, USB-WiFi, мост) | `/etc/init.d/usbgadget status`, `dmesg` по USB |
-| `none` | явного отказа в последних строках лога нет | разделы «сессии» и «релей» сводки `doctor` |
+| `auth` | The BRAS rejected authentication (incorrect login/password) | “PPPoE Sessions” tab: login/password; after a failure the engine waits for `redial_auth_holdoff` (600 s) — “Save & Apply” dials immediately. If the failure occurred immediately after a link loss and the credentials were unchanged, the marker `[отказ после обрыва канала: возможна залипшая сессия BRAS, короткая пауза]` is shown: the engine retries after a short delay (docs/pppoe-engine.md §16) |
+| `timeout` | The BRAS is not responding (no response to PPPoE discovery or LCP) | provider cable and port, whether the line is occupied by another device, relay |
+| `peer` | The provider reset the session (LCP terminated / timeout termination) | routine disconnect; the engine will redial automatically; for frequent disconnects contact the provider (LCP echo) |
+| `decline` | The client rejected the assigned address (DHCPDECLINE) | `proxy_arp` (default `0`), a second DHCP/NAT in the client segment |
+| `dnsmasq` | The client segment did not come up / dnsmasq rejected the configuration | `dnsmasq` lines in the log, file `/tmp/dnsmasq.clients.d/pppoe-bridge.conf` |
+| `relay` | The PPPoE relay was not applied (most often the MAC ACL was not installed) | `pppoe-bridge` lines, `/etc/init.d/pppoe-relay status` |
+| `device` | No device/interface (USB gadget, USB-WiFi, bridge) | `/etc/init.d/usbgadget status`, `dmesg` for USB |
+| `none` | No explicit failure in the latest log lines | the “sessions” and “relay” sections of the `doctor` summary |
 
-## 3. Симптом → причина → что делать
+## 3. Symptom → cause → what to do
 
-| Симптом | Причина | Что делать |
+| Symptom | Cause | What to do |
 |---|---|---|
-| Сессию создали в LuCI, нажали «Save & Apply», сессия не поднимается; помогает ручной reload | сервис движка не зарегистрирован в procd (триггер `config.change` не встал): движок запускали не через `/etc/init.d`, либо правку внесли до обновления образа | вкладка «Диагностика» → строка `procd`: должно быть «сервис активен, триггер config.change на месте». Если триггера нет — `/etc/init.d/pppoe-bridge start` (зарегистрирует сервис), затем повторить «Save & Apply» |
-| Клиент не получает адрес, в логе dnsmasq видно повторяющиеся `DHCPDECLINE` | включён `proxy_arp`: устройство отвечает на ARP-запросы чужих адресов провайдерской /24, и клиент (macOS) решает, что выданный адрес занят (живая приёмка 15.10.2026) | `option proxy_arp '0'` в `/etc/config/pppoe-bridge` (умолчание с 16.10.2026) + «Save & Apply»; в сегменте не должно быть второго DHCP/NAT |
-| Клиент не получает адрес, в логе dnsmasq `bad dhcp-range` / ошибка разбора конфигурации сегмента | движок не выпустил выдачи: сессия не поднята или её IP не раскладывается в /24 (октет `.0`/`.255`) | «Диагностика» → таблица сессий (состояние, IP); при `.0`/`.255` — обратиться к оператору, адрес вырожденный (docs/pppoe-engine.md §10) |
-| Сессия падает сразу после подъёма, в логе `auth fail` / `PAP authentication failed` | неверный логин или пароль | исправить логин/пароль, «Save & Apply» (пауза повтора снимается, набор начинается сразу). Если пароль верный — уточнить у оператора тип аутентификации и MAC-привязку |
-| Набор не идёт минутами после отказа (ни попыток в логе) | работает пауза повтора: после отказа аутентификации `redial_auth_holdoff` (600 с), после обрыва — `redial_holdoff` ×2 до `redial_max_holdoff` | это защита от бана BRAS за флуд PAP/CHAP — ждать; для немедленного набора «Save & Apply» или `/etc/init.d/pppoe-bridge reload` |
-| После флапа кабеля набор отбит аутентификацией, хотя логин/пароль верные («уже авторизован» у оператора), в `doctor` пометка «возможна залипшая сессия BRAS» | карта S18: PADT до BRAS не дошёл (один кадр, при мёртвом линке не уходит), BRAS держит СТАРУЮ сессию до своего таймаута и отбивает новый вход | ничего не делать: движок повторяет по короткой паузе `redial_stale_holdoff` (60 с, дальше ×2 до `redial_auth_holdoff`) — простой минуты вместо десяти. Если повторы не помогают, BRAS держит сессию дольше лестницы — уточнить у оператора таймаут сессии (docs/pppoe-engine.md §16) |
-| После флапа WAN (дёрнули/переподключили кабель, дребезг линка) сессии возвращаются **не одновременно**: одна уже поднята, вторая ждёт | так задумано (карта S16): при флапе все сессии падают разом, и движок разносит первый набор — у сессии с номером i пауза `redial_holdoff` + (i−1)×`redial_stagger` (умолчание 3 с), чтобы PADI не ушли одним всплеском | ждать `(i−1)×3` с; нужен одновременный набор — `option redial_stagger '0'` в `/etc/config/pppoe-bridge` + `/etc/init.d/pppoe-bridge reload` (docs/pppoe-engine.md §14) |
-| После серии флапов сессии не поднимаются вовсе, в логе `no PADO`/`timeout`, BRAS молчит | ограничитель флуда на BRAS: одновременный всплеск PADI от нескольких сессий (или дребезг линка) принят за атаку, discovery с этого MAC временно отбрасывается | подождать (ограничитель снимается по таймауту), проверить, что сдвиг включён (`option redial_stagger '3'`, в `status` — «сдвиг 3s на сессию»); кабель/патч-корд и питание — источник дребезга (docs/pppoe-engine.md §14.1) |
-| Сессии поднимаются и сразу падают, пауза после каждой попытки растёт | дребезг линка: carrier пропадает чаще, чем идёт набор; движок каждый раз увеличивает паузу (×2 до `redial_max_holdoff`) | лечить линк: патч-корд, порт провайдера, питание; пока линк дребезжит, поднимать сессии бессмысленно — пауза растёт именно чтобы не долбить BRAS |
-| Сессия «висит» up, но трафик не идёт | адрес сессии сменился на стороне провайдера, клиент держит старый лиз | «Диагностика»: IP сессии против выданного лиза; лиза обновляются сами (bounce аренды), на клиенте — продлить DHCP или переподключить кабель |
-| В логе `LCP: timeout sending Config-Requests`, `no PADO` | BRAS не отвечает: нет линка на порту провайдера, занята линия, не тот VLAN/порт | проверить кабель и порт 1 (WAN), поднять линию напрямую ПК с теми же реквизитами |
-| Клиент за LAN-портом не может поднять свою PPPoE-сессию | релей выключен или не применился (секции нет в `/etc/config/pppoe`, не встал ACL) | «Диагностика» → раздел «Релей PPPoE»: секция/интерфейсы/сервис; `option enabled '1'` в `config relay`, `/etc/init.d/pppoe-relay status` (docs/pppoe-relay.md) |
-| ПК не видит адаптер управления | гаджет не собран: нет UDC, кабель/порт без данных | `/etc/init.d/usbgadget status`, `cat /sys/class/udc`; «Диагностика» → раздел «USB-гаджет». Подробности по ОС — docs/flashing.md §10 |
-| После перезагрузки (засыпания) ПК доступ пропал: адаптер на ПК виден, `ping 10.67.0.1` не отвечает | ПК ресетнул USB-шину, гаджет пере-энумерировался, а `usb0` не вернулся в `br-mgmt` (дефект образов до S14) | ничего делать не нужно: надзор вернёт порт за ≤5 с и один раз перечитает `dropbear`/`uhttpd` (docs/flashing.md §6.4). Проверить `logread \| grep usbgadget` («вернулся после пере-энумерации»), `/etc/init.d/usbgadget status` — строка `надзор: pid …`; не помогло за ~15 с — `/etc/init.d/usbgadget restart` |
-| `usb0` есть, но ПК адаптер не поднимает (`carrier` порта 0) | хост ресетнул шину, драйвер гаджета остался в рассоединении | надзор сам делает пере-bind UDC (`logread`: «пере-bind UDC», «UDC … привязан после пере-bind»); повторяется — кабель/порт ПК и питание (docs/flashing.md §10) |
-| Консоль `/dev/ttyACM0` на ПК молчит после перезагрузки ПК | процесс `login` на `ttyGS0` потерян вместе с сессией: в `/etc/inittab` он `askfirst` и сам не перезапускается | надзор поднимает `login` заново (`logread`: «консоль ttyGS0 без процесса»); открыть консоль на ПК заново |
-| Адаптер управления есть, `10.67.0.2` не выдаётся | `usb0` не в мосту `br-mgmt`, либо инстанс dnsmasq `mgmt` не поднялся | `ip -br link show br-mgmt`, `logread \| grep mgmt`, `ubus call network.interface.mgmt status` |
-| «Unknown USB device» в Windows, macOS не поднимает интерфейс | ПК не понимает класс эмуляции (RNDIS vs ECM/NCM) | переключить `option usb_mode` (`rndis` \| `ecm` \| `ncm`) и `/etc/init.d/usbgadget restart`; macOS — `ecm`/`ncm` (docs/flashing.md §4, docs/decisions.md п.1) |
-| WiFi-точка не поднялась при вставленном адаптере | чип не из списка поддержки, или порту не хватило питания | `ls /sys/class/ieee80211/`; при отсутствии `phy` — другой адаптер/порт с питанием (docs/flashing.md §10, docs/wifi-reset.md §1.4) |
-| WiFi-адаптер выдернули и вставили снова, точка не появилась | `ACTION=remove` не отработал или секция осталась включённой на исчезнувшем адаптере | `logread \| grep wifi-ap`: должно быть «адаптер выдернут — точка доступа погашена» и «точка доступа … включена» после вставки; `uci show wireless \| grep -E 'pbap\|disabled'` — наша секция после вставки `disabled '0'`; `ps w \| grep hostapd` — лишнего процесса быть не должно (docs/wifi-reset.md §1.5) |
-| После выдёргивания WiFi-адаптера в `ps` остался hostapd | зомби hostapd не завершился сам (займёт ctrl-сокет при следующей вставке) | движок снимает его по точному pid (`logread`: «hostapd (pid N) пережил выдёргивание адаптера — остановлен»); если строка есть, а процесс жив — `wifi reload`; перезагрузка не нужна (docs/wifi-reset.md §1.5) |
-| После флапа LAN-порта (переткнули кабель, коммутатор, пере-энумерация USB-адаптера `eth1`) клиент не получает адрес | netifd пересоздал `br-lan`: адреса шлюзов и статические ARP, которые ставит движок, пропали; dnsmasq без адреса в этой сети диапазон не обслуживает | `ip addr show dev br-lan` (адреса шлюзов сессий), `ip neigh show dev br-lan` (ARP клиентов), `ip rule show`; вернуть — `/etc/init.d/pppoe-bridge apply` или `ifup lan` (движок восстановит LAN-сторону из состояния сессий — `logread \| grep 'LAN-сторона восстановлена'`), docs/pppoe-engine.md §15 |
-| После флапа LAN-порта в логе dnsmasq `DHCP packet received on br-lan which has no address` | у моста нет адреса шлюза (пересоздан netifd'ом), DHCP-диапазон не обслуживается | это не ошибка dnsmasq, а следствие пропавшего адреса: `/etc/init.d/pppoe-bridge apply`; инстанс перезапускать не нужно — `--bind-dynamic` подхватит адрес сам (docs/pppoe-engine.md §15.2–15.3) |
-| Вкладка «Диагностика» показывает «Диагностика недоступна» | rpcd не отдал ответ: `rpcd-mod-ucode`/`ucode` не в образе, плагин побит | `ubus -v list pppoe-bridge`, `/etc/init.d/rpcd restart`; файл плагина — `/usr/share/rpcd/ucode/pppoe-bridge.uc` |
-| Устройство перезагружается под нагрузкой | питание: порт ПК отдаёт мало, USB-WiFi добирает ток | отдельное питание 5 В/2 А (при этом порт управления по USB не работает), кабель короче/толще (docs/flashing.md §10) |
+| A session was created in LuCI and “Save & Apply” was clicked, but the session does not come up; a manual reload helps | the engine service is not registered with procd (the `config.change` trigger was not installed): the engine was not started via `/etc/init.d`, or the edit was made before the image was updated | “Diagnostics” tab → `procd` line: it must read “service active, config.change trigger present”. If the trigger is absent — `/etc/init.d/pppoe-bridge start` (registers the service), then repeat “Save & Apply” |
+| The client does not receive an address, and repeated `DHCPDECLINE` entries appear in the dnsmasq log | `proxy_arp` is enabled: the device responds to ARP requests for other addresses in the provider /24, and the client (macOS) concludes that the assigned address is occupied (on-device acceptance on 15.10.2026) | `option proxy_arp '0'` in `/etc/config/pppoe-bridge` (default since 16.10.2026) + “Save & Apply”; there must be no second DHCP/NAT in the segment |
+| The client does not receive an address; the dnsmasq log shows `bad dhcp-range` / a segment configuration parsing error | the engine did not issue leases: the session is not up or its IP cannot be mapped into a /24 (octet `.0`/`.255`) | “Diagnostics” → session table (state, IP); for `.0`/`.255`, contact the provider — the address is degenerate (docs/pppoe-engine.md §10) |
+| The session goes down immediately after coming up; the log shows `auth fail` / `PAP authentication failed` | incorrect login or password | correct the login/password and click “Save & Apply” (the retry delay is cleared and dialing starts immediately). If the password is correct, confirm the authentication type and MAC binding with the provider |
+| No dialing occurs for minutes after a failure (no attempts in the log) | a retry delay is active: after an authentication failure `redial_auth_holdoff` (600 s), after a disconnect `redial_holdoff` ×2 up to `redial_max_holdoff` | this protects against a BRAS ban for PAP/CHAP flooding — wait; to dial immediately, use “Save & Apply” or `/etc/init.d/pppoe-bridge reload` |
+| After a cable flap, dialing is rejected by authentication even though the login/password are correct (“already authorized” at the provider), and `doctor` shows the marker “possible stale BRAS session” | work item S18: PADT did not reach the BRAS (a single frame that cannot leave over a dead link); the BRAS retains the OLD session until its own timeout and rejects the new login | do nothing: the engine retries after the short `redial_stale_holdoff` delay (60 s, then ×2 up to `redial_auth_holdoff`) — an outage of a few minutes instead of ten minutes. If retries do not help, the BRAS retains the session longer than the ladder — confirm the session timeout with the provider (docs/pppoe-engine.md §16) |
+| After a WAN flap (the cable was pulled/reconnected, or the link bounced), sessions return **not simultaneously**: one is already up while the second is waiting | this is intentional (work item S16): all sessions go down together on a flap, and the engine staggers the first dial — session number i waits `redial_holdoff` + (i−1)×`redial_stagger` (default 3 s) so that PADI packets do not leave in one burst | wait `(i−1)×3` s; for simultaneous dialing — `option redial_stagger '0'` in `/etc/config/pppoe-bridge` + `/etc/init.d/pppoe-bridge reload` (docs/pppoe-engine.md §14) |
+| After a series of flaps, sessions do not come up at all; the log shows `no PADO`/`timeout`, and the BRAS is silent | the BRAS flood limiter: a simultaneous burst of PADI from multiple sessions (or link bounce) was treated as an attack, and discovery from this MAC is temporarily discarded | wait (the limiter is released after a timeout), verify that staggering is enabled (`option redial_stagger '3'`, with `status` showing “сдвиг 3s на сессию”); the cable/patch cord and power supply are possible sources of link bounce (docs/pppoe-engine.md §14.1) |
+| Sessions come up and immediately go down, and the delay after each attempt grows | link bounce: carrier disappears more often than dialing occurs; the engine increases the delay each time (×2 up to `redial_max_holdoff`) | fix the link: patch cord, provider port, power supply; while the link is bouncing, trying to establish sessions is pointless — the delay grows specifically to avoid hammering the BRAS |
+| The session remains “up”, but traffic does not flow | the session address changed on the provider side, and the client retains the old lease | “Diagnostics”: compare the session IP with the issued lease; leases are refreshed automatically (lease bounce) — renew DHCP on the client or reconnect the cable |
+| The log shows `LCP: timeout sending Config-Requests`, `no PADO` | the BRAS is not responding: no link on the provider port, the line is occupied, or the VLAN/port is wrong | check the cable and port 1 (WAN), and connect a PC directly with the same credentials |
+| A client behind the LAN port cannot establish its own PPPoE session | the relay is disabled or was not applied (no section in `/etc/config/pppoe`, or the ACL was not installed) | “Diagnostics” → “PPPoE Relay” section: section/interfaces/service; `option enabled '1'` in `config relay`, `/etc/init.d/pppoe-relay status` (docs/pppoe-relay.md) |
+| The PC does not see the management adapter | the gadget was not created: no UDC, or a cable/port without data lines | `/etc/init.d/usbgadget status`, `cat /sys/class/udc`; “Diagnostics” → “USB Gadget” section. OS-specific details — docs/flashing.md §10 |
+| After a PC reboot (or sleep), access is lost: the adapter is visible on the PC, but `ping 10.67.0.1` does not respond | the PC reset the USB bus, the gadget re-enumerated, and `usb0` did not return to `br-mgmt` (defect in images before S14) | nothing needs to be done: the supervisor will return the port within ≤5 s and reload `dropbear`/`uhttpd` once (docs/flashing.md §6.4). Check `logread \| grep usbgadget` (“вернулся после пере-энумерации”), `/etc/init.d/usbgadget status` — the line `надзор: pid …`; if this does not help within ~15 s — `/etc/init.d/usbgadget restart` |
+| `usb0` exists, but the PC adapter does not come up (port `carrier` is 0) | the host reset the bus, and the gadget driver remained disconnected | the supervisor automatically rebinds the UDC (`logread`: “пере-bind UDC”, “UDC … привязан после пере-bind”); if this repeats, check the PC cable/port and power supply (docs/flashing.md §10) |
+| The `/dev/ttyACM0` console on the PC is silent after the PC reboots | the `login` process on `ttyGS0` was lost together with the session: in `/etc/inittab` it is `askfirst` and does not restart automatically | the supervisor starts `login` again (`logread`: “консоль ttyGS0 без процесса”); reopen the console on the PC |
+| The management adapter exists, but `10.67.0.2` is not assigned | `usb0` is not in the `br-mgmt` bridge, or the `mgmt` dnsmasq instance did not start | `ip -br link show br-mgmt`, `logread \| grep mgmt`, `ubus call network.interface.mgmt status` |
+| “Unknown USB device” in Windows; macOS does not bring up the interface | the PC does not understand the emulation class (RNDIS vs ECM/NCM) | switch `option usb_mode` (`rndis` \| `ecm` \| `ncm`) and run `/etc/init.d/usbgadget restart`; for macOS — `ecm`/`ncm` (docs/flashing.md §4, docs/decisions.md item 1) |
+| The WiFi AP did not come up with the adapter inserted | the chip is not on the supported list, or the port did not supply enough power | `ls /sys/class/ieee80211/`; if no `phy` is present, use another adapter/a powered port (docs/flashing.md §10, docs/wifi-reset.md §1.4) |
+| The WiFi adapter was removed and reinserted, but the AP did not appear | `ACTION=remove` was not handled, or the section remained enabled for the disappeared adapter | `logread \| grep wifi-ap`: it should show “адаптер выдернут — точка доступа погашена” and “точка доступа … включена” after reinsertion; `uci show wireless \| grep -E 'pbap\|disabled'` — after reinsertion our section should have `disabled '0'`; `ps w \| grep hostapd` — there should be no extra process (docs/wifi-reset.md §1.5) |
+| hostapd remains in `ps` after the WiFi adapter is removed | the zombie hostapd did not exit by itself (it will occupy the ctrl socket on the next insertion) | the engine kills it by exact pid (`logread`: “hostapd (pid N) пережил выдёргивание адаптера — остановлен”); if the line is present but the process is still alive — `wifi reload`; no reboot is needed (docs/wifi-reset.md §1.5) |
+| After a LAN port flap (the cable or switch was reseated, or the `eth1` USB adapter re-enumerated), the client does not receive an address | netifd recreated `br-lan`: the gateway addresses and static ARP entries installed by the engine disappeared; dnsmasq does not serve the range without an address in this network | `ip addr show dev br-lan` (session gateway addresses), `ip neigh show dev br-lan` (client ARP entries), `ip rule show`; restore with `/etc/init.d/pppoe-bridge apply` or `ifup lan` (the engine will restore the LAN side from session state — `logread \| grep 'LAN-сторона восстановлена'`), docs/pppoe-engine.md §15 |
+| After a LAN port flap, the dnsmasq log shows `DHCP packet received on br-lan which has no address` | the bridge has no gateway address (it was recreated by netifd), so the DHCP range is not served | this is not a dnsmasq error but a consequence of the missing address: `/etc/init.d/pppoe-bridge apply`; the instance does not need to be restarted — `--bind-dynamic` will pick up the address automatically (docs/pppoe-engine.md §15.2–15.3) |
+| The “Diagnostics” tab shows “Diagnostics unavailable” | rpcd did not return a response: `rpcd-mod-ucode`/`ucode` is absent from the image, or the plugin is corrupted | `ubus -v list pppoe-bridge`, `/etc/init.d/rpcd restart`; plugin file — `/usr/share/rpcd/ucode/pppoe-bridge.uc` |
+| The device reboots under load | power supply: the PC port provides too little power, and the USB-WiFi adapter adds current draw | separate 5 V/2 A power (the USB management port does not work in this case), a shorter/thicker cable (docs/flashing.md §10) |
 
-## 4. Что приложить к обращению
+## 4. What to include in a report
 
 ```sh
-# одна сводка вместо переписки
+# one summary instead of a long exchange
 /etc/init.d/pppoe-bridge doctor
 
-# состояние сессий/привязок и что видит netifd
+# session/binding state and what netifd sees
 /etc/init.d/pppoe-bridge status
 ubus call network.interface dump
 
-# журнал (логи в tmpfs — снимать до перезагрузки!)
+# log (logs are in tmpfs — capture before rebooting!)
 logread | grep -E 'pppd|pppoe-bridge|pppoe-relay|dnsmasq|netifd|usbgadget' | tail -50
 
-# что зарегистрировано в procd (триггер Save & Apply)
+# what is registered with procd (Save & Apply trigger)
 ubus call service list '{"name":"pppoe-bridge"}'
 ```
 
-## 5. Границы
+## 5. Boundaries
 
-* Устройство «полумост» без NAT: жалобы на «нет интернета» у клиента, который
-  получил адрес и ходит без NAT, — это претензия к каналу провайдера или к
-  клиенту, а не к выдаче (проверяется сравнением публичного IP и адреса клиента
-  на вкладке «Статус»).
-* Причины со стороны провайдера (VLAN, привязка по MAC, шейпер, бан за флуд)
-  видны только косвенно — по `timeout`/`auth`; точный ответ даёт оператор.
-* Разбор по логу ограничен последними 20 строками и тегами движка
+* The device is a “half-bridge” without NAT: complaints about “no Internet” from a client that
+  received an address and operates without NAT concern the provider channel or the
+  client, not address assignment (verify by comparing the public IP and the client address
+  on the “Status” tab).
+* Provider-side causes (VLAN, MAC binding, shaper, flood ban)
+  are visible only indirectly — through `timeout`/`auth`; the provider gives the definitive answer.
+* Log analysis is limited to the last 20 lines and the engine tags
   (`pppd`, `pppoe-bridge`, `pppoe-relay`, `dnsmasq`, `netifd`, `usbgadget`):
-  остальные сообщения смотрите `logread` целиком.
-* Приёмочные проверки «не покрыто хостовыми тестами» — docs/acceptance.md §4.
+  inspect the full `logread` for other messages.
+* Acceptance checks marked “not covered by host checks” — docs/acceptance.md §4.

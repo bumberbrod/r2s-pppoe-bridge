@@ -1,179 +1,181 @@
-# Решения по открытым вопросам
+# Decisions on Open Questions
 
-Автор решений — Александр. Дата: 13.10.2026.
+**English** | [Русский](ru/decisions.md) | [简体中文](zh-CN/decisions.md)
 
-1. **USB-gadget / платформа.** Гипотеза Александра (13.10.2026):
-   MicroUSB R2S эмулирует USB slave serial ⇒ OTG-контроллер уже в
-   device-режиме ⇒ на тот же порт через configfs вешаем composite
-   gadget (serial + RNDIS/CDC-ECM/NCM, выбор конфигом). Карта
-   t_c945795d проверяет: dr_mode в DTS, kmod-usb-gadget-* в репо,
-   совместимость с serial-консолью, бюджет питания от USB ПК.
-   Если подтвердится — плата остаётся R2S; если нет — плата с OTG.
-2. **Число PPPoE-сессий:** закладываем максимум 2–4 одновременных.
-3. **LAN-порт:** несколько устройств через коммутатор, привязка
-   устройство↔сессия строго по MAC-адресу.
-4. **Порт управления (USB-Ethernet, 10.67.0.0/24):** чисто management —
-   LuCI + SSH, трафик в PPPoE-сессии с него не маршрутизируется.
-   Устройство = 10.67.0.1; ПК-адаптер получает по DHCP 10.67.0.2.
-5. **WiFi-management (дополнение Александра, 13.10.2026).** При
-   подключении USB-WiFi-адаптера к USB-A host-порту автоматически
-   поднимается открытая AP: SSID PPPoEBridge<mac-адрес> (нормализовано
-   из «PPPoEBrigge»), DHCP из пула 10.67.0.0/24, только management
-   (веб + SSH). Деталь для дизайна: mgmt-интерфейсы (usb-gadget + wlan)
-   мостовать в один br-mgmt с единым DHCP-scope, чтобы пул не
-   пересекался.
-6. **PPPoE pass-through relay (дополнение Александра, 13.10.2026).**
-   PPPoE-кадры (discovery+session) прозрачно пробрасываются LAN↔WAN:
-   клиенты за портом 2 могут сами поднимать PPPoE-сессии к оператору,
-   параллельно с собственными сессиями устройства. Реализация — этап
-   S6 (t_1fc908d6), дефолт — включён.
-7. **Адресация клиента (Александр, 14.10.2026).** Два режима, UCI
-   `option addr_mode`: 'net24' (дефолт, синтез /24, шлюз .1 — любой
-   DHCP-клиент) и 'strict32' (ровно /32 + default via option 121/249 —
-   для клиентов, которые переваривают off-subnet gateway).
-8. **Redial-политика (Александр, 14.10.2026).** Периодичность
-   переподключения настраиваемая (holdoff/max/auth-holdoff,
-   lcp-echo), длинная пауза после отказа аутентификации — защита
-   от бана за PAP/CHAP-флуд при неверном пароле. Реализация — S2-ДОП
+Decisions by Alexander. Date: 13.10.2026.
+
+1. **USB gadget / platform.** Alexander's hypothesis (13.10.2026):
+   The R2S MicroUSB port emulates a USB slave serial device ⇒ the OTG controller is already in
+   device mode ⇒ we attach a composite gadget (serial + RNDIS/CDC-ECM/NCM, selected by
+   configuration) to the same port via configfs. Work item
+   t_c945795d verifies: dr_mode in the DTS, kmod-usb-gadget-* in the repository,
+   compatibility with the serial console, and the power budget when powered by PC USB.
+   If confirmed, the board remains R2S; otherwise, we use a board with OTG.
+2. **Number of PPPoE sessions:** design for a maximum of 2–4 concurrent sessions.
+3. **LAN port:** multiple devices via a switch, with device↔session
+   MAC binding strictly by MAC address.
+4. **Management port (USB-Ethernet, 10.67.0.0/24):** management only —
+   LuCI + SSH; traffic from it is not routed into PPPoE sessions.
+   Device = 10.67.0.1; the PC adapter receives 10.67.0.2 via DHCP.
+5. **WiFi management (Alexander's addition, 13.10.2026).** When a
+   USB-WiFi adapter is connected to the USB-A host port, an open AP is automatically
+   brought up: SSID PPPoEBridge<mac-address> (normalized
+   from “PPPoEBrigge”), DHCP from the 10.67.0.0/24 pool, management only
+   (web + SSH). Design detail: bridge the mgmt interfaces (usb-gadget + wlan)
+   into a single br-mgmt with one DHCP scope so that the pools do not
+   overlap.
+6. **PPPoE pass-through relay (Alexander's addition, 13.10.2026).**
+   PPPoE frames (discovery+session) are transparently relayed LAN↔WAN:
+   clients behind port 2 can establish their own PPPoE sessions to the provider
+   in parallel with the device's own sessions. Implementation — stage
+   S6 (t_1fc908d6), default — enabled.
+7. **Client addressing (Alexander, 14.10.2026).** Two modes, UCI
+   `option addr_mode`: 'net24' (default, synthesized /24, gateway .1 — any
+   DHCP client) and 'strict32' (exactly /32 + default via option 121/249 —
+   for clients that can handle an off-subnet gateway).
+8. **Redial policy (Alexander, 14.10.2026).** The reconnection
+   interval is configurable (holdoff/max/auth-holdoff,
+   lcp-echo), with a long pause after an authentication failure — protection
+   against being banned for PAP/CHAP flooding with an incorrect password. Implementation — S2-ДОП
    (t_e096ec09).
-9. **Локализация LuCI (Александр, 15.10.2026).** Плагин и базовая LuCI —
-   минимум три языка: английский (исходный msgid), русский, китайский
-   (упрощённый). Штатная i18n LuCI (po→lmo, i18n-пакеты). Этап S7.
-10. **Диагностика отказов (Александр, 15.10.2026).** Причины отказов
-    должны быть видны: вкладка «Диагностика» в LuCI (логи pppd/движка/
-    dnsmasq/relay + человекочитаемые причины) и CLI `doctor` по SSH.
-    Этап S8.
-11. **MAC клиента на WAN (Александр, 16.10.2026).** Внедряем режим, в
-    котором PPPoE-сессия поднимается с MAC привязанного клиента
-    (macvlan-интерфейс pvmacN поверх порта провайдера), а не с MAC
-    eth0. Мотивация: у каждой сессии свой MAC на WAN — обход
-    провайдерских лимитов «сессий на MAC/порт», учёт сессий у оператора
-    мапится на конкретные устройства; плюс запасной путь, если у BRAS
-    кривая обработка нескольких сессий с одного MAC (Host-Uniq).
-    Включается на сессию (`option client_mac_mode '1'`), по умолчанию
-    выключено — существующие конфигурации не меняются. Механика,
-    ограничения и гонки — `docs/pppoe-engine.md` §12; этап S10.
-12. **Входящий форвардинг WAN→LAN (Александр, 17.10.2026).** Живая приёмка
-    17.10.2026 показала: транзит был только lan→wan, и входящие соединения к
-    публичному IP клиента (SSH/VNC/ping) резались зоной wan. Срочный фикс
-    вернул транзит статической секцией `config forwarding wan_lan`, но
-    требование Александра — сделать это **настройкой**, а не константой:
-    UCI `option inbound_mode` = `all` (по умолчанию, «прозрачный мост» —
-    прежнее поведение и то, что проверено вживую 17.10), `none` (входящие
-    запрещены, только ответы на исходящие) или `ports` (только перечисленные
-    в `list inbound_port` порты/диапазоны). Управление — вкладка «Проброс
-    PPPoE» в LuCI (вторая секция) + UCI по SSH. Невалидные значения движок
-    отвергает с записью в лог (видно в `doctor`/`status`), умолчание при
-    опечатке не подставляется. Механика и границы — `docs/pppoe-engine.md`
-    §13; этап S12.
-13. **Режим адресации net30 — новый дефолт (Александр, 17.10.2026).** Разбор
-    дефекта net24: клиент получает маску /24, считает всю провайдерскую /24
-    on-link и ARP-ит соседей напрямую; устройство на этот ARP не отвечает
-    (`proxy_arp=0`; с `1` клиенты отклоняют выданный адрес по ARP-конфликту —
-    живая приёмка 15.10.2026), и связь с соседями по провайдерскому сегменту
-    мертва, хотя через туннель они достижимы. strict32 дефект снимает, но
-    ломается о кривую поддержку опций 121/249 у macOS — основных клиентов.
-    Решение: третий режим `net30` — клиент получает IP сессии с маской /30, а
-    устройство занимает ВТОРОЙ рабочий адрес того же /30-блока (шлюз-сосед):
-    клиент ARP-ит только шлюз, всё остальное идёт через него; маска и шлюз
-    доезжают обычными опциями 1 и 3, поэтому режим понимает любой DHCP-клиент,
-    включая macOS. `net30` назначен **умолчанием**; `net24` остаётся для
-    совместимости, `strict32` — без изменений. Осознанные крайние случаи:
-    адрес `…​.0/…​.3` по модулю 4 в /30 не раскладывается — такая сессия
-    обслуживается как net24 (деградация с записью в лог/статус, а не отказ:
-    иначе четверть провайдерских адресов осталась бы без связи); две сессии в
-    одном /30-блоке несовместимы (шлюз одной = адрес клиента другой) — вторая
-    не адресуется с причиной в логе/статусе; смешанные режимы поддерживаются.
-    Этап S13, механика и проверки — `docs/pppoe-engine.md` §5.1.
-14. **Входящий форвардинг — политика КАЖДОЙ привязки (Александр, 18.10.2026,
-    поправка к решению 12 на живой приёмке S12).** Настройка S12 была
-    глобальной (`settings.inbound_mode` на всё устройство), а клиентов
-    несколько и политики у них разные: одному нужен только VNC, другому —
-    полный доступ. Александр при приёмке указал на расхождение. Решение:
-    режим и список портов переезжают в секцию `binding`
-    (`option inbound_mode`, `list inbound_port`; нет опции — `all`, т.е.
-    прежнее поведение «прозрачного моста» для этого клиента). Движок ставит в
-    `/etc/config/firewall` правило НА ПРИВЯЗКУ с `dest_ip` = публичный IP
-    клиента этой сессии (`inb_<номер сессии>_<N>`): `all` — одно правило
-    `proto 'all'` (все порты и протоколы, ping тоже), `ports` — правило на
-    каждый порт без `proto` (fw4 раскрывает в tcp+udp), `none` — правила нет.
-    Правила генерируются на `ifup`/`ifupdate` (следуют за сменой IP),
-    снимаются при `ifdown` и при удалении привязки.
-    **Статический `config forwarding wan_lan` из образа убран** — и это
-    главное следствие: зонный транзит wan→lan разрешает ЛЮБОЙ входящий трафик
-    ВСЕМ клиентам сразу и перекрыл бы per-binding политику (`ports 5900` у
-    одного ничего не значил бы рядом с `none` у другого). Сторож
-    `build/validate_overlay.py` переписан: транзит wan→lan в образе — ошибка
-    сборки, `lan→wan` обязателен, `settings.inbound_mode` в поставке
-    запрещён. Конфиг, оставшийся от S12, продолжает работать: старая настройка
-    читается как УСТАРЕВШЕЕ умолчание для привязок без своей опции (с записью
-    в лог, `status`, `doctor` и предупреждением на вкладке «Привязки»), её
-    правила `inbound_N` движок снимает при первой генерации. Механика —
-    `docs/pppoe-engine.md` §13, этап S15.
-15. **Флап WAN — сдвиг редиала сессий (Александр, 18.10.2026, «всё ставим»).**
-    При флапе `eth0` все PPPoE-сессии падают разом, и netifd-паузы у них были
-    одинаковы: после паузы PADI всех сессий уходили одним всплеском. На
-    прижимистом BRAS это выглядит как флуд, а при дребезге линка всплеск
-    повторяется — discovery с нашего MAC может быть отброшен на минуты.
-    Решение: у каждой сессии СВОЙ начальный holdoff — `redial_holdoff` +
-    (i−1)×`redial_stagger` (i — номер включённой сессии, тот же, что у таблицы
-    policy-routing и правила входящих; отказ аутентификации — `redial_auth_holdoff`
-    + (i−1)×шаг), дальше пауза растёт ×2 от своего значения до
-    `redial_max_holdoff`. Значение уходит в `option holdoff` секции `proto
-    pppoe` и в собственный таймер движка. Шаг по умолчанию 3 с — меньше
-    пятисекундного ожидания PADO в pppd (`PADI_TIMEOUT` ppp-2.5.2) и больше
-    секунды; 0 выключает сдвиг. Цена: при флапе сессии возвращаются не
-    одновременно (до (N−1)×шаг секунд разницы) — это осознанно. Механика,
-    обоснование и проверки — `docs/pppoe-engine.md` §14, этап S16.
-16. **Живучесть при флапе LAN-порта и хотплаге WiFi (Александр, 18.10.2026).**
-    Штатные операции «переткнули кабель клиента», «перезагрузили коммутатор»,
-    «выдернули/воткнули USB-WiFi» не должны требовать перезагрузки устройства
-    и не должны терять выдачи. Решение: (а) LAN-сторона движка (адреса шлюзов,
-    статические ARP, policy-routing, sysctl) восстанавливается из состояния
-    поднятых сессий функцией `pb_lan_reconcile` на событии интерфейса
-    клиентского моста (`hotplug.d/iface`, карта S17) — netifd при пересоздании
-    `br-lan` эти записи не возвращает, а без адреса шлюза dnsmasq диапазон не
-    обслуживает; (б) инстанс dnsmasq `clients` при флапе не перезапускается
-    (`--bind-dynamic` подхватывает адрес), а сторож `pb_dnsmasq_ensure`
-    поднимает его, только если процесс действительно умер, не теряя файл
-    аренд; (в) выдёргивание WiFi-адаптера гасит радио (`wifi down`), выключает
-    нашу AP-секцию и снимает зомби hostapd по ТОЧНОМУ pid (поиск по пути
-    конфигурации `/var/run/hostapd-<phy>.conf`, не по подстроке cmdline —
-    инцидент 27.09.2026), повторная вставка поднимает точку снова на той же
-    секции радио (привязка — `path` USB-порта, имя `phy` может измениться).
-    Осознанная граница: carrier-only событие netifd в hotplug.d не отдаёт
-    («no hotplug.d calls for link up»), поэтому потерянный при флапе
-    статический ARP возвращается на ближайшем событии интерфейса/reload, а не
-    мгновенно; связь при этом не рвётся (обычный ARP). Если живая приёмка
-    покажет, что netifd не шлёт `ifupdate` и после пере-энумерации USB-адаптера,
-    лечение — периодический вызов той же функции из надзора. Механика и
-    проверки — `docs/pppoe-engine.md` §15, `docs/wifi-reset.md` §1.5, этап S17.
-17. **«Залипшая» сессия BRAS после флапа — короткая пауза возврата
-    (Александр, 18.10.2026).** Наблюдение вживую: при флапе линка (и при
-    перезапуске сессии, когда устройство провайдера уже ушло вниз) PADT до BRAS
-    не доходит, BRAS держит старую сессию до своего таймаута, а свежую
-    аутентификацию отбивает («уже авторизован»). Наш `auth_holdoff`=600
-    растягивал простой с минуты до десяти. Удлинять флуд попыток нельзя — бан на
-    BRAS.
-    Разбор отказов (ppp-2.5.2): «занято» и «неверный пароль» приходят ОДНИМ
-    путём — PAP/CHAP-Nak → `PAP authentication failed` → pppd exit 19 →
-    `AUTH_TOPEER_FAILED`. Ни код, ни тайминг их не различают; текст BRAS
-    печатается только как `Remote message` и произволен (RADIUS
-    `Reply-Message`), триггером быть не может. Поэтому распознаётся не отказ, а
-    КОНТЕКСТ: сессия только что работала с ЭТИМИ ЖЕ кредами и оборвалась не по
-    нашей просьбе — значит BRAS, скорее всего, ещё держит старую сессию.
-    Решение: пауза в этом случае начинается с `redial_stale_holdoff` (60 с) и
-    удваивается до `redial_auth_holdoff` (60, 120, 240, 480, 600…), окно
-    «свежести» обрыва — `redial_stale_window` (600 с). Неверный пароль при
-    стабильном линке, первый набор «с нуля», правка кредов и разрыв старше окна
-    получают прежние 600 с. Лестница сходится к `redial_auth_holdoff`, т.е.
-    добавляет четыре короткие паузы (60, 120, 240, 480 с), после чего интервал
-    прежний — 600 с; флуда PAP/CHAP не добавляется.
-    Отдельно зафиксировано (п.2 карты): pppd PADT при корректном завершении
-    ШЛЁТ (`PPPOEDisconnectDevice` → `sendPADT`), но это один кадр без повторов,
-    при мёртвом линке он не уходит, а при уже повисшей линии pppd его и не
-    отправляет (`auth.c:753`, «XXX we may not be able to do this if the line has
-    hung up!»); строка `Sent PADT` в журнале печатается и при неудачной отправке.
-    Повторно PADT не шлём: session-id прошлой сессии надёжно не хранится, а
-    сырые кадры 0x8863 из shell-движка отправить нечем. Механика, проверки и
-    границы — `docs/pppoe-engine.md` §16, этап S18.
+9. **LuCI localization (Alexander, 15.10.2026).** The plugin and base LuCI —
+   at least three languages: English (source msgid), Russian, and Chinese
+   (simplified). Standard LuCI i18n (po→lmo, i18n packages). Stage S7.
+10. **Failure diagnostics (Alexander, 15.10.2026).** Failure causes
+    must be visible: a “Diagnostics” tab in LuCI (pppd/engine/
+    dnsmasq/relay logs + human-readable causes) and the `doctor` CLI over SSH.
+    Stage S8.
+11. **Client MAC on WAN (Alexander, 16.10.2026).** We are implementing a mode in
+    which the PPPoE session is established with the bound client's MAC
+    (macvlan interface pvmacN on top of the provider port), rather than the MAC
+    of eth0. Motivation: each session has its own MAC on WAN — bypassing
+    provider limits on “sessions per MAC/port”, and the provider's session accounting
+    maps to specific devices; it is also a fallback if the BRAS
+    mishandles multiple sessions from one MAC (Host-Uniq).
+    Enabled per session (`option client_mac_mode '1'`), disabled by default
+    — existing configurations are unchanged. Mechanics,
+    limitations, and races — `docs/pppoe-engine.md` §12; stage S10.
+12. **Inbound WAN→LAN forwarding (Alexander, 17.10.2026).** On-device acceptance
+    on 17.10.2026 showed that forwarding was only lan→wan, and inbound connections to
+    a client's public IP (SSH/VNC/ping) were blocked by the wan zone. An urgent fix
+    restored forwarding with the static section `config forwarding wan_lan`, but
+    Alexander's requirement is to make this a **setting**, not a constant:
+    UCI `option inbound_mode` = `all` (default, “transparent bridge” —
+    the previous behavior and what was tested on-device on 17.10), `none` (inbound
+    connections prohibited, only replies to outbound connections) or `ports` (only the
+    ports/ranges listed in `list inbound_port`). Control — the “PPPoE
+    Forwarding” tab in LuCI (second section) + UCI over SSH. The engine
+    rejects invalid values with a log entry (visible in `doctor`/`status`); no default
+    is substituted for a typo. Mechanics and boundaries — `docs/pppoe-engine.md`
+    §13; stage S12.
+13. **net30 addressing mode — new default (Alexander, 17.10.2026).** Analysis of
+    the net24 defect: the client receives a /24 mask, treats the entire provider /24
+    as on-link, and ARPs for neighbors directly; the device does not respond to that ARP
+    (`proxy_arp=0`; with `1`, clients reject the assigned address due to an ARP conflict —
+    on-device acceptance on 15.10.2026), and communication with neighbors in the provider segment
+    is dead even though they are reachable through the tunnel. strict32 removes the defect but
+    breaks on macOS's poor support for options 121/249 — macOS devices are the primary clients.
+    Solution: a third mode, `net30` — the client receives the session IP with a /30 mask, and
+    the device takes the SECOND usable address of the same /30 block (the neighboring gateway):
+    the client ARPs only for the gateway, and everything else goes through it; the mask and gateway
+    are delivered by ordinary options 1 and 3, so any DHCP client understands the mode,
+    including macOS. `net30` is designated the **default**; `net24` remains for
+    compatibility, and `strict32` is unchanged. Deliberate edge cases:
+    an address `…​.0/…​.3` modulo 4 cannot be mapped into a /30 — such a session
+    is served as net24 (degradation with a log/status entry, not a failure:
+    otherwise a quarter of provider addresses would be left without connectivity); two sessions in
+    one /30 block are incompatible (one session's gateway = the other session's client address) — the second
+    is not assigned an address, with the cause in the log/status; mixed modes are supported.
+    Stage S13, mechanics and checks — `docs/pppoe-engine.md` §5.1.
+14. **Inbound forwarding — policy for EACH binding (Alexander, 18.10.2026,
+    correction to decision 12 during on-device S12 acceptance).** The S12 setting was
+    global (`settings.inbound_mode` for the entire device), but there are
+    multiple clients with different policies: one needs only VNC, another —
+    full access. Alexander pointed out the discrepancy during acceptance. Decision:
+    the mode and port list move to the `binding` section
+    (`option inbound_mode`, `list inbound_port`; if the option is absent — `all`, i.e.
+    the previous “transparent bridge” behavior for that client). The engine installs in
+    `/etc/config/firewall` a rule PER BINDING with `dest_ip` = the public IP
+    of the client for that session (`inb_<session number>_<N>`): `all` — one
+    `proto 'all'` rule (all ports and protocols, including ping), `ports` — a rule for
+    each port without `proto` (fw4 expands it to tcp+udp), `none` — no rule.
+    Rules are generated on `ifup`/`ifupdate` (following IP changes)
+    and removed on `ifdown` and when the binding is deleted.
+    **The static `config forwarding wan_lan` has been removed from the image** — and this
+    is the main consequence: wan→lan zone forwarding permits ANY inbound traffic
+    to ALL clients at once and would override the per-binding policy (`ports 5900` for
+    one would mean nothing next to `none` for another). The guard
+    `build/validate_overlay.py` has been rewritten: wan→lan forwarding in the image is a
+    build error, `lan→wan` is mandatory, and `settings.inbound_mode` is prohibited in the shipped
+    configuration. Configuration left over from S12 continues to work: the old setting
+    is read as a DEPRECATED default for bindings without their own option (with a
+    log entry, in `status`, `doctor`, and a warning on the “Bindings” tab), and
+    the engine removes its `inbound_N` rules on the first generation. Mechanics —
+    `docs/pppoe-engine.md` §13, stage S15.
+15. **WAN flap — staggering session redials (Alexander, 18.10.2026, “install everything”).**
+    When `eth0` flaps, all PPPoE sessions go down at once, and their netifd pauses were
+    identical: after the pause, PADI from every session went out in one burst. On a
+    restrictive BRAS this looks like a flood, and when the link bounces the burst
+    repeats — discovery from our MAC may be rejected for minutes.
+    Decision: each session has its OWN initial holdoff — `redial_holdoff` +
+    (i−1)×`redial_stagger` (i is the enabled session number, the same as for the
+    policy-routing table and inbound rule; authentication failure — `redial_auth_holdoff`
+    + (i−1)×step), then the pause doubles from its own value up to
+    `redial_max_holdoff`. The value is passed to `option holdoff` in the `proto
+    pppoe` section and to the engine's own timer. The default step is 3 s — less than
+    the five-second PADO wait in pppd (`PADI_TIMEOUT` in ppp-2.5.2) and greater than
+    one second; 0 disables staggering. Cost: after a flap, sessions do not return
+    simultaneously (up to (N−1)×step seconds apart) — this is deliberate. Mechanics,
+    rationale, and checks — `docs/pppoe-engine.md` §14, stage S16.
+16. **Resilience to LAN port flaps and WiFi hotplug (Alexander, 18.10.2026).**
+    Routine operations such as “the client cable was reseated”, “the switch was rebooted”,
+    and “the USB-WiFi adapter was removed/reinserted” must not require a device reboot
+    and must not lose leases. Decision: (a) the engine's LAN side (gateway addresses,
+    static ARP entries, policy routing, sysctl) is restored from the state of
+    established sessions by the `pb_lan_reconcile` function on a client bridge interface
+    event (`hotplug.d/iface`, work item S17) — when netifd recreates
+    `br-lan`, it does not restore these entries, and without a gateway address dnsmasq does not
+    serve the range; (b) the `clients` dnsmasq instance is not restarted on a flap
+    (`--bind-dynamic` picks up the address), and the `pb_dnsmasq_ensure` guard
+    starts it only if the process has actually died, without losing the lease
+    file; (c) removing the WiFi adapter shuts down the radio (`wifi down`), disables
+    our AP section, and kills any zombie hostapd by its EXACT pid (searching by the
+    configuration path `/var/run/hostapd-<phy>.conf`, not by a cmdline substring —
+    incident of 27.09.2026); reinsertion brings the AP up again on the same
+    radio section (the binding is the USB port `path`; the `phy` name may change).
+    Deliberate boundary: netifd does not emit a carrier-only event to hotplug.d
+    (“no hotplug.d calls for link up”), so a static ARP entry lost during a flap
+    is restored at the next interface/reload event rather than
+    immediately; connectivity is not interrupted meanwhile (ordinary ARP). If on-device acceptance
+    shows that netifd does not send `ifupdate` even after USB adapter re-enumeration,
+    the remedy is to call the same function periodically from the supervisor. Mechanics and
+    checks — `docs/pppoe-engine.md` §15, `docs/wifi-reset.md` §1.5, stage S17.
+17. **“Stale” BRAS session after a flap — short return delay
+    (Alexander, 18.10.2026).** On-device observation: during a link flap (and during
+    a session restart when the provider device has already gone down), PADT does not reach the BRAS;
+    the BRAS retains the old session until its own timeout and rejects fresh
+    authentication (“already authorized”). Our `auth_holdoff`=600
+    extended the outage from one minute to ten. We cannot lengthen the flood of attempts — that risks a
+    BRAS ban.
+    Failure analysis (ppp-2.5.2): “busy” and “incorrect password” arrive via the SAME
+    path — PAP/CHAP-Nak → `PAP authentication failed` → pppd exit 19 →
+    `AUTH_TOPEER_FAILED`. Neither the code nor the timing distinguishes them; the BRAS
+    text is printed only as `Remote message` and is arbitrary (RADIUS
+    `Reply-Message`), so it cannot be a trigger. Therefore, we recognize not the failure but
+    the CONTEXT: the session was working moments ago with THESE SAME credentials and did not go down
+    at our request — meaning the BRAS most likely still holds the old session.
+    Decision: in this case the pause starts at `redial_stale_holdoff` (60 s) and
+    doubles up to `redial_auth_holdoff` (60, 120, 240, 480, 600…); the
+    “freshness” window for the disconnect is `redial_stale_window` (600 s). An incorrect password on
+    a stable link, the first connection “from scratch”, credential edits, and a disconnect older than the window
+    retain the previous 600 s. The ladder converges to `redial_auth_holdoff`, i.e.
+    it adds four short pauses (60, 120, 240, 480 s), after which the interval
+    is the previous one — 600 s; no additional PAP/CHAP flooding is introduced.
+    Separately recorded (item 2 of the work item): pppd DOES SEND PADT on a clean shutdown
+    (`PPPOEDisconnectDevice` → `sendPADT`), but this is a single frame without retries;
+    it cannot leave over a dead link, and pppd does not send it if the line has already
+    hung (`auth.c:753`, “XXX we may not be able to do this if the line has
+    hung up!”); the `Sent PADT` line is printed in the log even when sending fails.
+    We do not resend PADT: the previous session's session-id is not stored reliably, and
+    the shell engine has no means to send raw 0x8863 frames. Mechanics, checks, and
+    boundaries — `docs/pppoe-engine.md` §16, stage S18.
