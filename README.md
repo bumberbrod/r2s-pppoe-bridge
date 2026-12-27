@@ -1,5 +1,7 @@
 # R2S PPPoE Bridge
 
+**Русский** | [English](README.en.md) | [简体中文](README.zh-CN.md)
+
 Загрузочный образ OpenWrt для NanoPi R2S (SD-карта): прозрачный
 преобразователь PPPoE-клиента в IP/DHCP.
 
