@@ -1,0 +1,34 @@
+#!/bin/sh
+# shellcheck shell=busybox  # целевая оболочка — busybox ash (OpenWrt)
+# /etc/hotplug.d/ieee80211/99-pppoe-bridge-ap — появление WiFi-адаптера (карта S4).
+#
+# Скрипт подключает procd (glob /etc/hotplug.d/<подсистема>/*), выполняется через
+# `sh -c '. /lib/functions.sh; . <этот файл>'` — то есть источник'ится, поэтому
+# exit 0 здесь безопасен. Переменные окружения события:
+#   ACTION     — add | remove | change
+#   SUBSYSTEM  — ieee80211
+#   DEVPATH    — /devices/…/ieee80211/phyN
+#   DEVICENAME — phyN (добавляет hotplug-call: basename(DEVPATH))
+#
+# На add: поднять/обновить открытую точку доступа PPPoEBridge<MAC> в сегменте
+# управления (сеть mgmt → br-mgmt из S1). На remove (карта S17): погасить радио
+# и выключить нашу секцию — AP гаснет вместе с адаптером, а зомби hostapd, если
+# он не завершился сам, снимается по точному pid. Логика — в
+# /usr/lib/pppoe-bridge/wifi-ap.sh (одна реализация для hotplug и хостовых
+# тестов). Скрипт идемпотентен: повторный add (или ручной вызов) не меняет
+# конфигурацию и не создаёт дублей, повторный remove — no-op.
+#
+# Порядок внутри подсистемы: procd вызывает скрипты по алфавиту, поэтому
+# 10-wifi-detect (штатная детекция wifi-scripts: `wifi config` +
+# `ubus call network.wireless retry`) отрабатывает ДО нас — секция radioN для
+# нового адаптера к этому моменту уже есть, и мы её переиспользуем.
+
+# Префикс пути библиотек: на устройстве /usr/lib/pppoe-bridge, в хостовых
+# тестах подменяется на каталог репозитория (tests/wifi-reset-test.sh).
+PB_LIB_DIR="${PB_LIB_DIR:-/usr/lib/pppoe-bridge}"
+
+# shellcheck source=/dev/null  # путь устройства, на хосте не разрешается
+. "$PB_LIB_DIR/wifi-ap.sh"
+
+pb_ap_handle_event
+exit 0

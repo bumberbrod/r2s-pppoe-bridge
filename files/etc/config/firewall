@@ -1,0 +1,118 @@
+# /etc/config/firewall — R2S PPPoE Bridge (карты S1 «каркас», S2 «движок»).
+#
+# Логика доступа:
+#   mgmt — управление (USB-Ethernet gadget, позже WiFi-AP): с наружи сегмента
+#          открыты ТОЛЬКО tcp/22 (SSH), tcp/80 и tcp/443 (LuCI), udp/67-68
+#          (DHCP);    вход в зону по умолчанию REJECT, разрешения — правилами
+#          ниже (эквивалент «input ACCEPT только для 22/80/443/DHCP»);
+#          forward — REJECT (управляющий трафик никуда не маршрутизируется —
+#          решение 13.10.2026 п.4).
+#   wan — порт провайдера и сессии PPPoE: управления с них нет (input REJECT).
+#   lan — клиентский мост br-lan: вход только DHCP клиента, транзит — в зону wan
+#          (forwarding lan_wan ниже). NAT НЕТ нигде: клиент выходит в сеть
+#          провайдера своим публичным IP (masq=0 во всех зонах).
+# Клиентские сессии PPPoE движок дописывает в list network зоны wan
+# (/etc/init.d/pppoe-bridge); физический порт провайдера — 'wan' (eth0).
+# nftables (fw4) сам разбирает UCI; /etc/firewall.user — точка расширения.
+
+config defaults
+	option syn_flood '1'
+	option input 'REJECT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+
+config include
+	option path '/etc/firewall.user'
+	option reload '1'
+
+# --- зона управления --------------------------------------------------------
+config zone 'mgmt'
+	option name 'mgmt'
+	list network 'mgmt'
+	option input 'REJECT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+	option masq '0'
+
+config rule 'mgmt_ssh'
+	option name 'mgmt-ssh'
+	option src 'mgmt'
+	option proto 'tcp'
+	option dest_port '22'
+	option target 'ACCEPT'
+
+config rule 'mgmt_http'
+	option name 'mgmt-http'
+	option src 'mgmt'
+	option proto 'tcp'
+	option dest_port '80'
+	option target 'ACCEPT'
+
+config rule 'mgmt_https'
+	option name 'mgmt-https'
+	option src 'mgmt'
+	option proto 'tcp'
+	option dest_port '443'
+	option target 'ACCEPT'
+
+config rule 'mgmt_dhcp'
+	option name 'mgmt-dhcp'
+	option src 'mgmt'
+	option proto 'udp'
+	option dest_port '67-68'
+	option target 'ACCEPT'
+
+# --- зона провайдера (wan, eth0 + сессии pppoe-wanN) ------------------------
+config zone 'wan'
+	option name 'wan'
+	list network 'wan'
+	option input 'REJECT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+	option masq '0'
+	option mtu_fix '1'
+
+# --- клиентский мост (lan, br-lan) ------------------------------------------
+config zone 'lan'
+	option name 'lan'
+	list network 'lan'
+	option input 'REJECT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+	option masq '0'
+
+# Клиенту нужен только DHCP-сервер устройства (dnsmasq, инстанс 'clients'):
+# запрос udp/67 в зону lan, ответ уходит по output ACCEPT. ARP не фильтруется.
+config rule 'lan_dhcp'
+	option name 'lan-dhcp'
+	option src 'lan'
+	option proto 'udp'
+	option dest_port '67'
+	option target 'ACCEPT'
+
+# Транзит клиентского трафика клиент→провайдер. Обратный трафик идёт по
+# conntrack (established/related) в рамках того же потока. NAT не делается:
+# masq=0 в обеих зонах — клиент уходит в сеть провайдера своим IP (карта S2).
+config forwarding 'lan_wan'
+	option src 'lan'
+	option dest 'wan'
+
+# Входящие соединения к клиентам (WAN→LAN) — карта S15: НЕ через зонный
+# forwarding, а правилами движка НА КАЖДУЮ ПРИВЯЗКУ.
+#
+# Почему не forwarding wan→lan: зонный транзит разрешает ЛЮБОЙ входящий трафик
+# ко ВСЕМ клиентам сразу и перекрыл бы per-binding политику (у одного клиента
+# 'ports 5900', у другого 'none'). Политика живёт в секции binding
+# /etc/config/pppoe-bridge (option inbound_mode + list inbound_port); движок при
+# ifup/boot/reload раскладывает здесь config rule с dest_ip = IP клиента этой
+# привязки:
+#   'all'   (нет опции) — одно правило, proto 'all' (все порты и протоколы);
+#   'ports' — правило на каждый порт списка (proto не задаётся — fw4 трактует
+#             такой rule как tcp+udp);
+#   'none'  — правила нет.
+# Правила получают имена inb_<номер сессии>_<N> — пространство имён движка:
+# руками их не заводить (генерация перезапишет/снимет). Устройство само
+# остаётся закрытым: input-политики зон не меняются (wan REJECT, lan — только
+# DHCP, mgmt — 22/80/443/DHCP).
+# Статический сторож build/validate_overlay.py проверяет, что транзита wan→lan
+# в образе НЕТ и что lan→wan на месте.

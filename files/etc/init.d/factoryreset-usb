@@ -1,0 +1,40 @@
+#!/bin/sh /etc/rc.common
+# shellcheck shell=busybox  # целевая оболочка — busybox ash (OpenWrt)
+#
+# factoryreset-usb — сброс к заводским настройкам USB-флешкой (карта S4).
+#
+# Что делает:
+#   start (S99) — при загрузке сканирует USB-носители и, если в корне одного из
+#                 них лежит файл FACTORY_RESET, запускает `firstboot -y` и
+#                 перезагрузку. Это страховка от гонки: при загрузке procd
+#                 повторяет uevent'ы (coldplug), но блокирующий hotplug-скрипт
+#                 может отработать раньше, чем появится /dev-узел носителя
+#                 (энумерация USB идёт параллельно загрузке).
+#   status      — показать, что видно (носители, есть ли файл-триггер, был ли
+#                 сброс в этой загрузке), НЕ выполняя сброс.
+#
+# Скан при загрузке — тот же код, что и у hotplug (/usr/lib/pppoe-bridge/
+# factory-reset.sh); повторный запуск после уже начатого сброса отсекается
+# маркером в /tmp. Носитель монтируется только для чтения и не изменяется.
+
+# shellcheck disable=SC2034  # START/EXTRA_COMMANDS/EXTRA_HELP читает /etc/rc.common
+START=99
+EXTRA_COMMANDS="status"
+EXTRA_HELP="	status	Показать USB-носители и наличие файла FACTORY_RESET (без сброса)"
+
+# Префикс пути библиотек: на устройстве /usr/lib/pppoe-bridge, в хостовых
+# тестах подменяется на каталог репозитория (tests/wifi-reset-test.sh).
+PB_LIB_DIR="${PB_LIB_DIR:-/usr/lib/pppoe-bridge}"
+
+# shellcheck source=/dev/null  # путь устройства, на хосте не разрешается
+. "$PB_LIB_DIR/factory-reset.sh"
+
+start() {
+	pb_reset_scan || return 0
+	return 0
+}
+
+status() {
+	pb_reset_report
+	return 0
+}

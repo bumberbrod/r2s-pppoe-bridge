@@ -1,0 +1,34 @@
+#!/bin/sh
+#
+# 70-pppoe-bridge-s1 — первичная настройка R2S PPPoE Bridge (карта S1).
+# Выполняется один раз при первой загрузке (uci-defaults), затем удаляется.
+#
+. /lib/functions/system.sh
+
+# MAC-адреса wan/lan. Штатная схема R2S (board.d 02_network) выводит их из CID
+# SD-карты: wan = CID, lan = wan+1. Мы перекрываем /etc/config/network своим
+# файлом, поэтому config_generate с его MAC-логикой для этой платы не
+# отрабатывает — повторяем ту же схему здесь (стабильный WAN-MAC важен: BRAS
+# провайдера часто привязывает сессию PPPoE к MAC).
+if [ -s /etc/config/network ]; then
+	wan_mac=$(macaddr_generate_from_mmc_cid mmcblk0 2>/dev/null)
+	if [ -n "$wan_mac" ]; then
+		uci set network.wan.macaddr="$wan_mac"
+		uci set network.lan.macaddr="$(macaddr_add "$wan_mac" 1)"
+	fi
+fi
+
+# Имя устройства и часовой пояс (МСК; время всё равно приходит по NTP после
+# подъёма PPPoE-сессии — RTC на плате нет).
+if [ -s /etc/config/system ]; then
+	uci set system.@system[0].hostname='pppoe-bridge'
+	uci set system.@system[0].timezone='MSK-3'
+	uci set system.@system[0].zonename='Europe/Moscow'
+	# ttylogin=0 (значение по умолчанию): консоль на USB-ACM (/dev/ttyGS0)
+	# пускает root без пароля — это единственный способ первичной настройки,
+	# после `passwd` работает SSH/LuCI. См. docs/build.md.
+	uci set system.@system[0].ttylogin='0'
+fi
+
+uci commit
+exit 0

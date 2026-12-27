@@ -1,0 +1,69 @@
+#!/bin/sh
+# shellcheck shell=busybox  # целевая оболочка — busybox ash (OpenWrt)
+# /etc/hotplug.d/iface/99-pppoe-bridge — события PPPoE-сессий (карта S2).
+#
+# Скрипт подключает netifd (hotplug-call iface) и источник'ится в подоболочке —
+# поэтому exit 0 здесь безопасен. Переменные окружения от netifd:
+#   ACTION    — ifup | ifdown | ifupdate | ifup-failed | free | ...
+#   INTERFACE — имя интерфейса netifd (= имя сессии из /etc/config/pppoe-bridge)
+#   DEVICE    — имя устройства, есть на ifup/ifupdate (pppoe-<имя>)
+#
+# На ifup/ifupdate: снять публичный IP с pppoe-устройства, поставить адрес шлюза
+# на клиентский мост, policy-routing по source IP, выдачи DHCP по MAC,
+# статический ARP, MSS-clamp. На ifdown/free/ifup-failed — обратная чистка.
+# На ifdown/ifup-failed дополнительно решается судьба повторного набора:
+# обычный обрыв — пауза redial_holdoff ×2 до redial_max_holdoff, отказ
+# аутентификации — redial_auth_holdoff (защита от бана BRAS, п. 2.1
+# docs/pppoe-engine.md); на free (интерфейс убран) назначенный повтор снимается.
+# Логика в /usr/lib/pppoe-bridge/common.sh; повторные вызовы идемпотентны
+# (важно: netifd шлёт ifupdate при смене адреса — правила должны обновиться,
+# а не продублироваться).
+
+# shellcheck source=/dev/null  # путь устройства, на хосте не разрешается
+. /usr/lib/pppoe-bridge/common.sh
+
+# Живучесть клиентского моста (карта S17): netifd пересоздал br-lan (порт eth1
+# исчезал — у R2S это USB-адаптер RTL8153) — адреса шлюзов и статические
+# ARP-записи клиентов, поставленные движком, при этом теряются. Возвращаем их
+# из состояния сессий; выдачи dnsmasq и его аренды не трогаются (конфигурация
+# не менялась). На ifdown моста только фиксируем факт: состояние сессий
+# остаётся, вернём его при следующем подъёме.
+case "$ACTION" in
+ifup | ifupdate)
+	pb_lan_iface_event "$INTERFACE" && pb_lan_reconcile
+	;;
+ifdown | free | ifup-failed)
+	pb_lan_iface_event "$INTERFACE" &&
+		pb_log "lan: клиентский мост опущен ($INTERFACE) — адреса и ARP вернутся при подъёме"
+	;;
+*)
+	;;
+esac
+
+# Релей PPPoE (карта S6) между клиентским мостом и портом провайдера: сокеты
+# pppoe-relay привязаны к устройствам wan_if/lan_if, поэтому при пересоздании
+# этих интерфейсов сетью релей возвращаем к конфигурации (pb_relay_apply
+# идемпотентен: конфигурация сверяется, неизменившийся сервис не трогается).
+case "$ACTION" in
+ifup | ifupdate | ifdown | free)
+	pb_relay_iface_event "$INTERFACE" && pb_relay_apply
+	;;
+*)
+	;;
+esac
+
+case "$ACTION" in
+ifup | ifupdate)
+	pb_session_up "$INTERFACE" "${DEVICE:-}"
+	;;
+ifdown | ifup-failed)
+	pb_session_down "$INTERFACE"
+	pb_redial_event "$INTERFACE"
+	;;
+free)
+	pb_redial_cancel "$INTERFACE"
+	;;
+*)
+	;;
+esac
+exit 0

@@ -1,0 +1,71 @@
+# /etc/config/network — R2S PPPoE Bridge (карты S1 «каркас+gadget», S2 «движок»).
+#
+# Интерфейсы:
+#   mgmt (br-mgmt, 10.67.0.1/24) — ТОЛЬКО управление: LuCI + SSH.
+#     В мост входит USB-Ethernet-гаджет (usb0, функция usb_f_rndis/ecm/ncm,
+#     класс задаётся /etc/config/pppoe-bridge:usb_mode). Позже в этот же мост
+#     добавится WiFi-AP mgmt-сегмента (карта S4) — пул DHCP один, пересечений
+#     нет (см. /etc/config/dhcp).
+#   wan (eth0) — внутренний GbE RK3328: физический порт провайдера. PPPoE-сессии
+#     (карта S2) поднимаются на нём; секции `config interface '<session>'` с
+#     proto pppoe генерирует /etc/init.d/pppoe-bridge из /etc/config/pppoe-bridge.
+#   lan (br-lan, порт eth1) — клиентский порт (RTL8153, USB3). Несколько
+#     клиентских устройств подключаются через коммутатор; привязка
+#     устройство↔сессия — по MAC (карта S2). Адрес <IP/24>.1 на br-lan ставит
+#     движок при подъёме сессии (в UCI адреса нет — он меняется с IP сессии).
+# ВНИМАНИЕ: eth0/eth1 определяются штатным board.d-скриптом таргета
+# (rockchip/armv8/.../02_network: ucidef_set_interfaces_lan_wan 'eth1' 'eth0').
+#
+# dhcp-сервер на wan/lan по умолчанию НЕ поднимается: proto 'none' и
+# ignore в /etc/config/dhcp (клиентский сегмент обслуживает отдельный инстанс
+# dnsmasq 'clients' — см. /etc/config/dhcp и docs/pppoe-engine.md).
+
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+# Глобальные параметры netifd. ula_prefix намеренно не задаём: IPv6 в
+# mgmt-сегменте не используется (управление — IPv4 10.67.0.0/24).
+config globals 'globals'
+
+# Мост управления. usb0 в списке портов: интерфейс появляется только после
+# старта /etc/init.d/usbgadget (START=19), который сам добавляет порт в мост;
+# bridge_empty '1' — мост существует и поднят даже без портов.
+config device 'br_mgmt'
+	option name 'br-mgmt'
+	option type 'bridge'
+	list ports 'usb0'
+	option bridge_empty '1'
+	option stp '0'
+
+# force_link: адрес 10.67.0.1/24 есть всегда, даже когда ПК ещё не подключён
+# (иначе dnsmasq/SSH стартуют в момент, когда у моста нет carrier).
+config interface 'mgmt'
+	option device 'br-mgmt'
+	option proto 'static'
+	option ipaddr '10.67.0.1'
+	option netmask '255.255.255.0'
+	option force_link '1'
+
+# MAC-адреса wan/lan проставляет на первом запуске
+# /etc/uci-defaults/70-pppoe-bridge-s1 (из CID SD-карты — штатная схема R2S,
+# см. target/linux/rockchip/armv8/base-files/etc/board.d/02_network).
+
+config interface 'wan'
+	option device 'eth0'
+	option proto 'none'
+
+# Клиентский мост. force_link '1' — интерфейс поднят всегда (адрес на нём
+# появляется динамически, при подъёме PPPoE-сессий движка).
+config device 'br_lan'
+	option name 'br-lan'
+	option type 'bridge'
+	list ports 'eth1'
+	option stp '0'
+
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'none'
+	option force_link '1'

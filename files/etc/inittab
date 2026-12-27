@@ -1,0 +1,6 @@
+::sysinit:/etc/init.d/rcS S boot
+::shutdown:/etc/init.d/rcS K shutdown
+::askconsole:/usr/libexec/login.sh
+# ACM-консоль USB-гаджета (карта S1): procd askconsole смотрит только на
+# console= из cmdline, ttyGS0 туда не попадает — поднимаем login явно.
+ttyGS0::askfirst:/usr/libexec/login.sh

@@ -1,0 +1,21 @@
+{
+	"luci-app-pppoe-bridge": {
+		"description": "Grant access to PPPoE Bridge configuration and status (luci-app-pppoe-bridge)",
+		"read": {
+			"ubus": {
+				"pppoe-bridge": [ "status", "diagnostics" ]
+			},
+			"uci": [ "pppoe-bridge", "dhcp", "network" ]
+		},
+		"write": {
+			"file": {
+				"/sbin/firstboot -y": [ "exec" ],
+				"/sbin/reboot": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			},
+			"uci": [ "pppoe-bridge", "dhcp" ]
+		}
+	}
+}

@@ -1,0 +1,124 @@
+#!/bin/sh /etc/rc.common
+# shellcheck shell=busybox  # целевая оболочка — busybox ash (OpenWrt)
+#
+# pppoe-bridge — движок PPPoE→IP/DHCP (карта S2) + релей PPPoE LAN↔WAN (карта S6).
+#
+# Движок обслуживается procd (USE_PROCD=1, карта S8). Своего демона у движка нет:
+# как у штатного firewall (fw4) «сервис» — это набор действий над netifd, dnsmasq
+# и демоном релея, а объект сервиса в procd нужен ради триггеров. Без procd-обвязки
+# правка конфигурации в LuCI + «Save & Apply» движок не перезапускала: 25.12 больше
+# не использует ucitrack, reload_config шлёт ubus-событие config.change, и ловят его
+# только сервисы procd с procd_add_reload_trigger; legacy rc.common-скрипт событие
+# не получал — сессия, созданная в LuCI, оставалась неподнятой до ручного
+# `/etc/init.d/pppoe-bridge reload` (дефект 1 живой приёмки 15.10.2026).
+#
+# Команды (разбирает rc.common; наши функции — procd-хуки):
+#   boot    — rcS, S18, ДО netifd (S20): только раскладка конфигурации
+#             (pb_boot_config: network/PPPoE-секции, зона wan, релей + фильтры
+#             до S50 — сторож односторонности на порту провайдера (netdev-ingress,
+#             карта S9) и ACL клиентского моста; если фильтр не встал, секция
+#             релея снимается и S50 демон не поднимает — fail-closed,
+#             docs/pppoe-relay.md §4, §7);
+#   start   — раскладка + перезагрузка network/firewall + применение к поднятым
+#             сессиям (start_service → pb_service_apply);
+#   reload  — то же, что start (reload_service). Сюда приходит триггер
+#             config.change от LuCI «Save & Apply»: ubus-событие шлёт rpcd.
+#             Голый `uci commit` по SSH событий не шлёт — после него нужен
+#             ручной reload (или reload_config): docs/flashing.md §6;
+#   stop    — полная чистка (stop_service → pb_teardown) и снятие сервиса в procd;
+#   status  — сводка движка (status_service → pb_status);
+#   apply   — применить конфигурацию к поднятым сессиям без перезагрузки сети;
+#   doctor  — диагностика отказов (карта S8): сессии, привязки с арендами, релей,
+#             последние строки лога и человекочитаемая причина отказа с подсказкой.
+#
+# Триггеры: только `pppoe-bridge`. `network` намеренно НЕ подписан: секции
+# proto pppoe в /etc/config/network движок генерирует сам (pb_gen_network), и
+# подписка на network замкнула бы петлю reload → pb_reload_config → `uci commit
+# network` → config.change network → reload (карта S8, «петли не допустить»).
+#
+# Логика целиком в /usr/lib/pppoe-bridge/common.sh (одна реализация на init.d,
+# hotplug и тесты). События жизни сессий (ifup/ifdown/ifupdate) обрабатывает
+# /etc/hotplug.d/iface/99-pppoe-bridge.
+#
+# Свойства: без NAT; выдача клиенту ровно публичного IP его сессии по MAC;
+# идемпотентность (повторный вызов не создаёт дублей правил/адресов);
+# релей по умолчанию ВЫКЛЮЧЕН (relay.enabled=0, карта S9) и переживает
+# reload/reboot, а включённый обслуживает только сессии с LAN-стороны.
+
+# shellcheck disable=SC2034  # START/STOP/USE_PROCD/EXTRA_COMMANDS/EXTRA_HELP читает /etc/rc.common
+START=18
+STOP=87
+USE_PROCD=1
+EXTRA_COMMANDS="apply doctor"
+EXTRA_HELP="\tapply\tТолько применить конфигурацию к поднятым сессиям (без reload сети)
+\tdoctor\tДиагностика отказов: сессии, привязки, лог, причина отказа"
+
+# shellcheck source=/dev/null  # путь устройства, на хосте не разрешается
+. /usr/lib/pppoe-bridge/common.sh
+
+# Раскладка конфигурации + применение к живым сессиям: и `start`, и `reload`
+# (в том числе по триггеру config.change) делают одно и то же — иначе правка
+# конфига в LuCI и ручной reload расходились бы по эффекту.
+pb_service_apply() {
+	pb_reload_config
+	pb_apply_all
+	# отказ ACL (fail-closed) не валит применение: движок S2 должен подняться
+	# целиком, причина — строкой в логе
+	pb_relay_apply || pb_log "релей (S6): применение не удалось — см. строку об ACL выше"
+	return 0
+}
+
+start_service() {
+	# boot-фаза (см. boot()): до netifd и firewall только раскладка конфигурации
+	if [ "${PB_BOOT_PHASE:-0}" = 1 ]; then
+		pb_boot_config
+		return 0
+	fi
+	pb_service_apply
+	return 0
+}
+
+stop_service() {
+	pb_teardown
+	return 0
+}
+
+reload_service() {
+	pb_service_apply
+	return 0
+}
+
+status_service() {
+	pb_status
+	return 0
+}
+
+# rcS вызывает S-симлинк с аргументом boot. В procd-ветке rc.common `start` —
+# это rc_procd start_service (регистрация сервиса и триггеров в procd, карта S8),
+# а не наша функция, поэтому «фаза загрузки» передаётся флагом в окружении вызова.
+boot() {
+	PB_BOOT_PHASE=1 start "$@"
+}
+
+service_triggers() {
+	# config.change по пакету pppoe-bridge шлёт LuCI «Save & Apply» (событие
+	# отправляет rpcd). Голый `uci commit` по SSH событий не шлёт: после него
+	# движок перезапускает ручной reload (или reload_config), docs/flashing.md §6.
+	# Команду триггера procd собирает сам: /etc/init.d/pppoe-bridge reload.
+	procd_add_reload_trigger 'pppoe-bridge'
+}
+
+apply() {
+	# Без перезагрузки сети: конфигурация уже разложена (pb_gen_network), нужно
+	# применить её к поднятым сессиям. Код возврата нужен скриптам: 1 — релей не
+	# применён (fail-closed по ACL).
+	pb_load_settings
+	pb_apply_all
+	pb_relay_apply || return 1
+	return 0
+}
+
+doctor() {
+	pb_doctor
+	return 0
+}

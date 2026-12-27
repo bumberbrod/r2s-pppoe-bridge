@@ -1,0 +1,2 @@
+# /etc/firewall.user — точка расширения firewall (include в /etc/config/firewall).
+# Штатных правил здесь нет: зоны и разрешения описаны в /etc/config/firewall.

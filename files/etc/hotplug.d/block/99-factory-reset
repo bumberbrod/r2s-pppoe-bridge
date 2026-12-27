@@ -1,0 +1,29 @@
+#!/bin/sh
+# shellcheck shell=busybox  # целевая оболочка — busybox ash (OpenWrt)
+# /etc/hotplug.d/block/99-factory-reset — воткнули USB-флешку (карта S4).
+#
+# Скрипт подключает procd (glob /etc/hotplug.d/<подсистема>/*) и источник'ится
+# через `sh -c`, поэтому exit 0 здесь безопасен. Переменные окружения события:
+#   ACTION    — add | remove
+#   SUBSYSTEM — block
+#   DEVNAME   — имя блочного узла от ядра (sda1)
+#   DEVICENAME — basename(DEVPATH) (добавляет /sbin/hotplug-call)
+#
+# На add: если это USB-носитель с файлом FACTORY_RESET в корне — сброс к дефолту
+# (`firstboot -y`) и перезагрузка. Носитель монтируется только для чтения и не
+# изменяется; без файла не делается ничего. Логика — в
+# /usr/lib/pppoe-bridge/factory-reset.sh (одна реализация для hotplug, init.d и
+# хостовых тестов).
+#
+# Порядок внутри подсистемы: procd вызывает скрипты по алфавиту, поэтому 10-mount
+# (штатный block-mount: /sbin/block hotplug) отрабатывает ДО нас.
+
+# Префикс пути библиотек: на устройстве /usr/lib/pppoe-bridge, в хостовых
+# тестах подменяется на каталог репозитория (tests/wifi-reset-test.sh).
+PB_LIB_DIR="${PB_LIB_DIR:-/usr/lib/pppoe-bridge}"
+
+# shellcheck source=/dev/null  # путь устройства, на хосте не разрешается
+. "$PB_LIB_DIR/factory-reset.sh"
+
+pb_reset_handle_event
+exit 0

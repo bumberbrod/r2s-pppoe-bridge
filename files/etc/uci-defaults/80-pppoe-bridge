@@ -1,0 +1,21 @@
+#!/bin/sh
+# shellcheck shell=busybox  # целевая оболочка — busybox ash (OpenWrt)
+# 80-pppoe-bridge — первый запуск (карта S2).
+#
+# uci-defaults выполняется один раз при первой загрузке (до старта netifd):
+# раскладывает включённые PPPoE-сессии из /etc/config/pppoe-bridge в
+# /etc/config/network и зону wan firewall. Нужен для сценария «SD-карта
+# прошита с уже прописанными сессиями»: без этого netifd в первую загрузку
+# поднял бы сеть без PPPoE.
+#
+# На последующих загрузках то же делает /etc/init.d/pppoe-bridge (boot, S18).
+# Файл источник'ится (uc.sh), поэтому завершается явным exit 0 — успешный
+# статус нужен, чтобы роутер удалил его из /etc/uci-defaults.
+
+# shellcheck source=/dev/null  # путь устройства, на хосте не разрешается
+. /usr/lib/pppoe-bridge/common.sh
+
+pb_load_settings
+pb_gen_network
+pb_gen_firewall
+exit 0

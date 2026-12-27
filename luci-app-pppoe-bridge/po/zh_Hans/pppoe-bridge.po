@@ -1,0 +1,1433 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-pppoe-bridge\n"
+"PO-Revision-Date: 2026-10-17 21:00+0300\n"
+"Last-Translator: bumberbrod <bumberbrod@users.noreply.github.com>\n"
+"Language-Team: Chinese (Simplified)\n"
+"Language: zh_Hans\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:172
+msgid ""
+"\"Client gateway\" is the address of the device on the client bridge (the "
+"client ARPs for it). No lease means the client with the bound MAC has not "
+"obtained an address yet (or the lease has expired)."
+msgstr ""
+"\"客户端网关\"是设备在客户端网桥上的地址（客户端会对其做 ARP）。无租约表示已"
+"绑定 MAC 的客户端尚未取得地址（或租约已过期）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:375
+msgid "%dd %dh"
+msgstr "%d天 %d小时"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:377
+msgid "%dh %dm %ds"
+msgstr "%d小时 %d分 %d秒"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:390
+msgid "%dm"
+msgstr "%d分"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:379
+msgid "%dm %ds"
+msgstr "%d分 %d秒"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:381
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:392
+msgid "%ds"
+msgstr "%d秒"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:35
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:153
+msgid "%s (%s)"
+msgstr "%s（%s）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:97
+msgid "%s; retry in %s s (attempt %s)"
+msgstr "%s；%s 秒后重试（第 %s 次）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:91
+msgid ""
+"/etc/config/pppoe-bridge has no sessions — the device brings nothing up (no "
+"PPPoE traffic). Add sessions on the PPPoE sessions tab, bind clients on the "
+"Bindings tab and press \"Save & Apply\"."
+msgstr ""
+"/etc/config/pppoe-bridge 中没有任何会话 — 设备不会建立任何连接（没有 PPPoE 流"
+"量）。请在“PPPoE 会话”标签页添加会话，在“绑定”标签页绑定客户端，然后点击“保存"
+"并应用”。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:277
+msgid ""
+"/etc/config/pppoe-bridge has no sessions — the device brings nothing up. Add "
+"sessions on the PPPoE sessions tab and press «Save & Apply»."
+msgstr ""
+"/etc/config/pppoe-bridge 中没有会话——设备不会建立任何连接。请在“PPPoE 会话”选"
+"项卡添加会话，然后按“保存并应用”。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:143
+msgid ""
+"1..100: how many unanswered echoes in a row count as a disconnect. The "
+"keepalive option sent to the network is '<failures> <interval>' — netifd "
+"parses it in that order."
+msgstr ""
+"1..100：连续多少个未应答的 echo 视为断线。下发的 keepalive 选项为 '<失败次数"
+"> <间隔>' — netifd 按此顺序解析。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:113
+msgid "5900 or 8080-8090"
+msgstr "5900 或 8080-8090"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:69
+msgid "A device or interface is missing (USB gadget, USB WiFi, bridge)"
+msgstr "缺少设备或接口（USB 网卡模拟、USB 无线网卡、网桥）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:101
+msgid ""
+"A disabled session is not brought up: its rules, addresses and DHCP "
+"assignments are removed on save (the engine reads this option on reload)."
+msgstr ""
+"禁用的会话不会建立：保存时会移除其规则、地址和 DHCP 分配（引擎在 reload 时读"
+"取该选项）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:112
+msgid ""
+"A port (5900) or a range (8080-8090), one rule per entry. The engine trims "
+"spaces, drops leading zeros and duplicates; a malformed entry rejects the "
+"policy of this binding and its rules are left unchanged — the reason is "
+"shown on the Diagnostics tab and by /etc/init.d/pppoe-bridge doctor. An "
+"empty list allows nothing, the same as none."
+msgstr "端口（5900）或范围（8080-8090），每条记录对应一条规则。引擎会去除首尾空格、去掉前导零并去除重复项；格式错误的记录会使该绑定的策略被拒绝，其规则保持不变 — 原因显示在“诊断”标签页以及 /etc/init.d/pppoe-bridge doctor 的输出中。空列表不开放任何端口，等同于 none。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:45
+msgid ""
+"A session has one binding and a MAC is unique. With an empty MAC or session "
+"the section is not applied: the engine skips it and logs a message to syslog."
+msgstr ""
+"每个会话只能有一个绑定，MAC 不能重复。MAC 或会话为空时该段不会生效：引擎会跳"
+"过并写入 syslog。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:274
+msgid "A session with this name already exists"
+msgstr "已存在同名会话"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:202
+msgid "ACL: %d client MACs are allowed."
+msgstr "ACL：允许 %d 个客户端 MAC 地址。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:203
+msgid ""
+"ACL: the MAC list is empty — all LAN clients of the client bridge are "
+"allowed."
+msgstr "ACL：MAC 列表为空 — 允许客户端网桥上的所有客户端。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:65
+msgid "ACM console (/dev/ttyGS0)"
+msgstr "ACM 控制台（/dev/ttyGS0）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:50
+msgid "Add binding"
+msgstr "添加绑定"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:437
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:38
+msgid "Add session"
+msgstr "添加会话"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:150
+msgid ""
+"Address pool for management PCs and WiFi clients: the device is 10.67.0.1 "
+"and a PC gets the first address of the pool. Management (web/SSH) is "
+"reachable only in this segment; client PPPoE sessions are not routed into it."
+msgstr ""
+"管理用 PC 和 WiFi 客户端的地址池：设备为 10.67.0.1，PC 获得地址池中的第一个地"
+"址。管理（Web/SSH）仅在该网段可访问；客户端 PPPoE 会话不会路由到该网段。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:88
+msgid "Allowed client MACs (ACL)"
+msgstr "允许的客户端 MAC（ACL）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:111
+msgid "Allowed destination ports"
+msgstr "允许的目标端口"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:259
+msgid "Allowed: letters, digits, \"-\" and \"_\""
+msgstr "只允许字母、数字、\"-\" 和 \"_\""
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:103
+msgid "Answer ARP for provider /24 neighbours"
+msgstr "应答运营商 /24 内邻居的 ARP"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:105
+msgid "Assigned lease"
+msgstr "已分配租约"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:154
+msgid "Before enabling"
+msgstr "启用之前"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:44
+#: luci-app-pppoe-bridge/root/usr/share/luci/menu.d/luci-app-pppoe-bridge.json:23
+msgid "Bindings"
+msgstr "绑定"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:60
+msgid "CDC-ECM (Linux/macOS)"
+msgstr "CDC-ECM（Linux/macOS）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:61
+msgid "CDC-NCM (Linux/macOS)"
+msgstr "CDC-NCM（Linux/macOS）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:64
+msgid ""
+"Check proxy_arp (default 0: option proxy_arp '0') and make sure there is no "
+"second DHCP/NAT device in the client segment: the decline and offer cycle "
+"leaves the client without an address."
+msgstr ""
+"检查 proxy_arp（默认 0：option proxy_arp '0'），并确认客户端网段中没有第二台 "
+"DHCP/NAT 设备：decline↔offer 循环会使客户端拿不到地址。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:70
+msgid ""
+"Check the USB gadget state below and the USB lines of dmesg on the device."
+msgstr "请查看下方的 USB 模拟网卡状态，以及设备上 dmesg 的 USB 相关日志。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:58
+msgid ""
+"Check the login and password on the PPPoE sessions tab. After a failure the "
+"engine keeps a long retry pause (redial_auth_holdoff, 600 s by default), so "
+"a fix is picked up with a delay — press «Save & Apply» to dial at once."
+msgstr ""
+"请在“PPPoE 会话”选项卡核对用户名和密码。认证失败后引擎会保持较长的重拨间隔"
+"（redial_auth_holdoff，默认 600 秒），因此修改不会立即生效——按“保存并应用”可"
+"立即拨号。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:60
+msgid ""
+"Check the provider cable and port, whether the line is already busy with "
+"another session or device, and the relay state on the Status tab."
+msgstr ""
+"检查运营商的网线和端口、该线路是否已被其它会话或设备占用，以及“状态”选项卡中"
+"的中继状态。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:314
+msgid "Client IP"
+msgstr "客户端 IP"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:68
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:198
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:312
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:104
+msgid "Client MAC"
+msgstr "客户端 MAC"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:284
+msgid "Client MAC is required"
+msgstr "客户端 MAC 不能为空"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:115
+msgid "Client MAC on WAN"
+msgstr "WAN 使用客户端 MAC"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:39
+msgid ""
+"Client MAC → session binding: a client with this MAC receives the public IP "
+"of the selected session via DHCP and reaches the provider network without "
+"NAT. Other MACs are not served."
+msgstr ""
+"客户端 MAC → 会话 绑定：拥有该 MAC 的客户端通过 DHCP 获得所选会话的公网 IP，"
+"并以无 NAT 方式访问运营商网络。其他 MAC 不会被服务。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:108
+msgid "Client addressing mode"
+msgstr "客户端地址模式"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:38
+msgid "Client bindings"
+msgstr "客户端绑定"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:79
+msgid "Client bridge"
+msgstr "客户端网桥"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:102
+msgid "Client gateway"
+msgstr "客户端网关"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:94
+msgid "Client lease"
+msgstr "客户端租期"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:80
+msgid ""
+"Client segment interface: it gets the address <session IP/24>.1 and hands "
+"out addresses to clients by MAC binding."
+msgstr ""
+"客户端网段接口：在其上设置地址 <会话 IP/24>.1，并按 MAC 绑定向客户端分配地"
+"址。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:388
+msgid ""
+"Control interfaces (usb0 / br-mgmt port): %s / %s, back end (Ethernet port)."
+msgstr "管理接口（usb0 / br-mgmt 端口）：%s / %s，后端（以太网口）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:134
+msgid "Could not get diagnostics from rpcd."
+msgstr "无法从 rpcd 获取诊断信息。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:69
+msgid "Could not get the session status from rpcd."
+msgstr "无法从 rpcd 获取会话状态。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:240
+msgid ""
+"Could not start the reboot (%s). The configuration was erased — reboot the "
+"device manually."
+msgstr "无法启动重启（%s）。配置已擦除 — 请手动重启设备。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:165
+msgid "Current state"
+msgstr "当前状态"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:51
+msgid "Delete binding"
+msgstr "删除绑定"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:39
+msgid "Delete session"
+msgstr "删除会话"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:157
+msgid "Device address"
+msgstr "设备地址"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:76
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:85
+msgid "Device name: up to 20 characters, letters, digits and \"._:-\""
+msgstr "设备名称：最多 20 个字符，允许字母、数字和 \"._:-\""
+
+#: luci-app-pppoe-bridge/root/usr/share/luci/menu.d/luci-app-pppoe-bridge.json:50
+msgid "Diagnostics"
+msgstr "诊断"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:132
+msgid "Diagnostics unavailable"
+msgstr "诊断不可用"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:30
+msgid ""
+"Each session is one provider login. Enabled sessions are brought up on the "
+"provider port (settings.wan_device); clients get the public IP of the "
+"session via a MAC binding (see the Bindings tab)."
+msgstr ""
+"每个会话对应一个运营商账号。已启用的会话会在运营商端口（settings.wan_device）"
+"上建立；客户端通过 MAC 绑定获得该会话的公网 IP（见“绑定”标签页）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:158
+msgid ""
+"Enable it deliberately: with pass-through on, every allowed client dials the "
+"provider on its own, and the traffic of those sessions does not pass through "
+"the device (no NAT, no client lease, no accounting)."
+msgstr ""
+"请谨慎启用：开启透传后，每个被允许的客户端自行向运营商拨号，这些会话的流量不"
+"经过本设备（无 NAT、无客户端租约、无统计）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:83
+msgid "Enable transparent PPPoE pass-through"
+msgstr "启用透明 PPPoE 透传"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:86
+msgid "Enabled session whose public IP this client will receive."
+msgstr "该客户端将获得此启用会话的公网 IP。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:188
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:175
+msgid "Engine state: %s; client leases: %s."
+msgstr "引擎状态：%s；客户端租约：%s。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:177
+msgid "Engine status"
+msgstr "引擎状态"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:207
+msgid ""
+"Erase the whole device configuration and reboot it? This cannot be undone."
+msgstr "擦除设备全部配置并重启？此操作不可撤销。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:198
+msgid ""
+"Erases the whole device configuration (sessions, bindings, root password, "
+"management settings) and reboots it. The image (squashfs) is not touched: "
+"the device returns to the state right after flashing — management on "
+"10.67.0.1, no PPPoE sessions."
+msgstr ""
+"擦除设备上的全部配置（会话、绑定、root 密码、管理设置）并重启设备。固件"
+"（squashfs）不受影响：设备回到刚刷机后的状态 — 通过 10.67.0.1 管理，没有 "
+"PPPoE 会话。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:213
+msgid ""
+"Erasing the configuration and rebooting the device. The page will come back "
+"at 10.67.0.1 in 1–2 minutes."
+msgstr "正在擦除配置并重启设备。页面将在 1–2 分钟后于 10.67.0.1 恢复。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:66
+msgid ""
+"Extra USB serial port function: a root console on the attached PC. It "
+"occupies an endpoint and can be disabled if the gadget runs out of resources."
+msgstr ""
+"额外的 USB 串口功能：在所连接的 PC 上提供 root 控制台。它会占用一个 "
+"endpoint，若 gadget 资源不足可关闭。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:196
+msgid "Factory reset"
+msgstr "恢复出厂设置"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:211
+msgid "Factory reset…"
+msgstr "正在恢复出厂设置…"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:164
+msgid "First pool address (offset)"
+msgstr "地址池起始地址（偏移）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:69
+msgid "Format aa:bb:cc:dd:ee:ff (stored in lower case). One MAC — one session."
+msgstr "格式 aa:bb:cc:dd:ee:ff（以小写保存）。一个 MAC 只能对应一个会话。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:100
+msgid "Format: a number and the suffix s/m/h/d/w (for example 2m)"
+msgstr "格式：数字加后缀 s/m/h/d/w（例如 2m）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:54
+msgid "General settings"
+msgstr "常规设置"
+
+#: luci-app-pppoe-bridge/root/usr/share/rpcd/acl.d/luci-app-pppoe-bridge.json:3
+msgid ""
+"Grant access to PPPoE Bridge configuration and status (luci-app-pppoe-bridge)"
+msgstr "允许访问 PPPoE Bridge 的配置与状态（luci-app-pppoe-bridge）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:171
+msgid "How many addresses after start dnsmasq hands out."
+msgstr "dnsmasq 在 start 之后可分配多少个地址。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:103
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:296
+msgid "Inbound connections (WAN→LAN)"
+msgstr "入站连接（WAN→LAN）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:136
+msgid "LCP echo interval"
+msgstr "LCP echo 间隔"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:407
+msgid "Last %d lines."
+msgstr "最后 %d 行。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:158
+msgid "Last failure"
+msgstr "最近一次失败"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:95
+msgid ""
+"Lease time in dnsmasq (s/m/h/d/w). dnsmasq keeps a minimum of 2m: a shorter "
+"value is raised to 2 minutes. The shorter the lease, the sooner a client "
+"gets a new IP after a redial."
+msgstr ""
+"dnsmasq 中的租期（s/m/h/d/w）。dnsmasq 最小为 2m：更短的值会上取到 2 分钟。租"
+"期越短，客户端在重拨后越快获得新 IP。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:415
+msgid "Limit reached: no more than %d sessions per device"
+msgstr "已达上限：每台设备最多 %d 个会话"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:395
+msgid "Log (tags %s)"
+msgstr "日志（标签 %s）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:66
+msgid ""
+"Look at the dnsmasq lines below: the segment file is /tmp/dnsmasq.clients.d/"
+"pppoe-bridge.conf, the instance is clients."
+msgstr ""
+"请查看下方 dnsmasq 的日志：网段配置文件为 /tmp/dnsmasq.clients.d/pppoe-"
+"bridge.conf，实例名为 clients。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:72
+msgid ""
+"Look at the log below and at the Status tab: sessions, bindings, client "
+"leases."
+msgstr "请查看下方的日志和“状态”选项卡：会话、绑定、客户端租约。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:68
+msgid ""
+"Look at the pppoe-bridge lines below and check the rp-pppoe-relay service on "
+"the device (/etc/init.d/pppoe-relay status)."
+msgstr ""
+"请查看下方 pppoe-bridge 的日志，并在设备上检查 rp-pppoe-relay 服务（/etc/"
+"init.d/pppoe-relay status）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:286
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:307
+msgid "MAC format: aa:bb:cc:dd:ee:ff"
+msgstr "MAC 格式：aa:bb:cc:dd:ee:ff"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:89
+msgid ""
+"MTU/MRU of the PPPoE session and DHCP option 26 for clients (MSS clamp value "
+"= MTU − 40)."
+msgstr ""
+"PPPoE 会话的 MTU/MRU 以及下发给客户端的 DHCP 选项 26（MSS clamp 值 = MTU − "
+"40）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:136
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:71
+msgid ""
+"Make sure rpcd is running and the rpcd-mod-ucode package is installed: the "
+"\"pppoe-bridge\" ubus object is registered by /usr/share/rpcd/ucode/pppoe-"
+"bridge.uc."
+msgstr ""
+"请确认 rpcd 正在运行且已安装 rpcd-mod-ucode 软件包：ubus 对象 \"pppoe-"
+"bridge\" 由 /usr/share/rpcd/ucode/pppoe-bridge.uc 注册。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:51
+#: luci-app-pppoe-bridge/root/usr/share/luci/menu.d/luci-app-pppoe-bridge.json:59
+msgid "Management"
+msgstr "管理"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:149
+msgid "Management segment (mgmt)"
+msgstr "管理网段（mgmt）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:142
+msgid "Missed LCP echoes before disconnect"
+msgstr "判定断线前允许丢失的 LCP echo 数"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:106
+msgid "Mode"
+msgstr "模式"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:263
+msgid "Name is taken by a built-in interface (%s)"
+msgstr "名称已被系统内置接口占用（%s）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:267
+msgid ""
+"Names starting with \"%s\" are reserved for the macvlan devices of the "
+"client MAC mode"
+msgstr "以\"%s\"开头的名称保留给客户端 MAC 模式的 macvlan 设备"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:386
+msgid ""
+"No USB controller (UDC): the gadget is not assembled — no driver, no power "
+"from the PC, or the port is not in device mode."
+msgstr ""
+"没有 USB 控制器（UDC）：模拟网卡未组建——缺少驱动、PC 未供电，或端口不在 "
+"device 模式。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:306
+msgid "No bindings: no inbound rules are installed — clients are not served."
+msgstr "没有绑定：不会安装入站规则 — 不服务任何客户端。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:42
+msgid "No enabled sessions — add a session on the PPPoE sessions tab first."
+msgstr "没有已启用的会话 — 请先在“PPPoE 会话”标签页添加会话。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:60
+msgid "No enabled sessions — there is nothing to bind to"
+msgstr "没有已启用的会话 — 无可绑定的对象"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:71
+msgid "No explicit failure in the last log lines"
+msgstr "最近日志中没有明显的失败记录"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:403
+msgid ""
+"No log lines for these tags yet: nothing has failed since the last reboot."
+msgstr "暂无这些标签的日志：自上次重启以来没有发生故障。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:261
+msgid "No more than %d characters: the session device is named pppoe-<name>"
+msgstr "最多 %d 个字符：会话设备名为 pppoe-<name>"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:339
+msgid "No session selected"
+msgstr "未选择会话"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:275
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:89
+msgid "No sessions"
+msgstr "没有会话"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:84
+msgid ""
+"Off by default (relay.enabled=0). When on, the pppoe-relay daemon passes "
+"discovery and session frames of LAN clients to the provider port and back: "
+"the client gets the provider address directly, without NAT and without a "
+"lease from this device. A session of a client occupies one relay session "
+"(maxsessions)."
+msgstr ""
+"默认关闭（relay.enabled=0）。开启后，pppoe-relay 守护进程在 LAN 客户端与运营"
+"商端口之间转发 discovery 和 session 帧：客户端直接获得运营商地址，不经过 "
+"NAT，也不从本设备获取租约。一个客户端的会话占用一个中继会话（maxsessions）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:165
+msgid ""
+"Offset from the network address: 2 is the first address after the device (a "
+"PC gets exactly that one)."
+msgstr ""
+"相对网络地址的偏移：2 表示设备之后的第一个地址（PC 获得的正是该地址）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:89
+msgid ""
+"Only these LAN clients may bring up pass-through sessions. An empty list "
+"allows all LAN clients of the client bridge (the per-MAC filter is not "
+"installed at all). The engine drops malformed and duplicate entries; the "
+"form rejects a malformed MAC at once and stores the address in lower case."
+msgstr ""
+"仅这些 LAN 客户端可以建立透传会话。列表为空时允许客户端网桥上的所有客户端（完"
+"全不安装基于 MAC 的过滤）。格式错误的条目和重复项会被引擎丢弃；表单会立即拒绝"
+"错误的 MAC，并以小写形式保存地址。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:106
+msgid ""
+"Overrides settings.addr_mode for this session. \"As in general settings\" "
+"writes no option — the value from the Management tab is used (net30 by "
+"default)."
+msgstr ""
+"为该会话覆盖 settings.addr_mode。“与全局设置相同”不写入选项 — 使用“管理”标签"
+"页中的值（默认 net30）。"
+
+#: luci-app-pppoe-bridge/root/usr/share/luci/menu.d/luci-app-pppoe-bridge.json:3
+msgid "PPPoE Bridge"
+msgstr "PPPoE 网桥"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:77
+#: luci-app-pppoe-bridge/root/usr/share/luci/menu.d/luci-app-pppoe-bridge.json:32
+msgid "PPPoE pass-through"
+msgstr "PPPoE 透传"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:363
+msgid "PPPoE relay"
+msgstr "PPPoE 中继"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:29
+#: luci-app-pppoe-bridge/root/usr/share/luci/menu.d/luci-app-pppoe-bridge.json:14
+msgid "PPPoE sessions"
+msgstr "PPPoE 会话"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:52
+msgid ""
+"Parameters of the PPPoE→IP/DHCP engine and of the management segment. "
+"Changes are applied with the \"Save & Apply\" button (the engine re-reads /"
+"etc/config/pppoe-bridge)."
+msgstr ""
+"PPPoE→IP/DHCP 引擎与管理网段的参数。修改通过“保存并应用”按钮生效（引擎会重新"
+"读取 /etc/config/pppoe-bridge）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:80
+msgid "Pass-through (relay)"
+msgstr "透传（中继）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:180
+msgid ""
+"Pass-through is disabled (relay.enabled=0): the relay daemon is not started "
+"and the MAC filter is not installed."
+msgstr "透传已关闭（relay.enabled=0）：中继守护进程未启动，MAC 过滤未安装。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:181
+msgid "Pass-through is enabled (relay.enabled=1)."
+msgstr "透传已启用（relay.enabled=1）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:156
+msgid ""
+"Pass-through works on the shared provider segment: the device relays frames "
+"between the client bridge and the provider port, so the provider sees client "
+"sessions next to the sessions of this device."
+msgstr ""
+"透传工作在运营商的共享网段上：设备在客户端网桥与运营商端口之间转发帧，因此运"
+"营商能看到客户端会话与本设备会话并存。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:89
+msgid "Password"
+msgstr "密码"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:95
+msgid "Password is required"
+msgstr "密码不能为空"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:130
+msgid "Pause after authentication failure"
+msgstr "认证失败后的等待"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:120
+msgid "Pause before retry"
+msgstr "重试前等待"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:125
+msgid "Pause growth limit"
+msgstr "等待时间上限"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:71
+msgid "Physical interface on which PPPoE sessions are brought up."
+msgstr "建立 PPPoE 会话所用的物理接口。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:313
+msgid "Policy"
+msgstr "策略"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:170
+msgid "Pool size"
+msgstr "地址池大小"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:329
+msgid "Port must be within 1..65535"
+msgstr "端口必须在 1..65535 范围内"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:323
+msgid "Port or range: a number 1..65535 or A-B (for example 5900 or 8080-8090)"
+msgstr "端口或范围：1..65535 的数字，或 A-B（例如 5900 或 8080-8090）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:118
+msgid ""
+"Protection against BRAS bans on a wrong password and fast link failure "
+"detection. Pauses are scheduled by the engine: after each failure the pause "
+"doubles but does not exceed the maximum; an authentication failure gives a "
+"separate long pause. While a pause is active the session is not dialled — "
+"after fixing the password press \"Save & Apply\" (or run /etc/init.d/pppoe-"
+"bridge reload on the device)."
+msgstr ""
+"防止因密码错误被 BRAS 封禁，并快速发现链路中断。等待时间由引擎安排：每次失败"
+"后加倍但不超过上限；认证失败会给予单独的较长等待。等待期间不会重拨 — 修改密码"
+"后请点击“保存并应用”（或在设备上执行 /etc/init.d/pppoe-bridge reload）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:80
+msgid "Provider login (username) for this session."
+msgstr "该会话的运营商账号（username）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:90
+msgid ""
+"Provider password. It is stored in /etc/config/pppoe-bridge in plain text "
+"(as in any OpenWrt UCI config)."
+msgstr ""
+"运营商密码。以明文保存在 /etc/config/pppoe-bridge 中（与任何 OpenWrt UCI 配置"
+"一样）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:70
+msgid "Provider port"
+msgstr "运营商端口"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:82
+msgid ""
+"Provider port: %s; client bridge: %s; MTU: %s; addressing mode: %s; client "
+"lease: %s."
+msgstr ""
+"运营商端口：%s；客户端网桥：%s；MTU：%s；地址模式：%s；客户端租期：%s。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:197
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:101
+msgid "Public IP"
+msgstr "公网 IP"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:59
+msgid "RNDIS (Windows)"
+msgstr "RNDIS（Windows）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:199
+msgid "Reason"
+msgstr "原因"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:155
+msgid "Reason source: no failure found"
+msgstr "原因来源：未发现失败"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:154
+msgid "Reason source: the log lines below"
+msgstr "原因来源：下方日志"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:152
+msgid "Reason source: the retry pause assigned by the engine"
+msgstr "原因来源：引擎设定的重拨暂停"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:117
+msgid "Redial and link monitoring"
+msgstr "重拨与链路监测"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:124
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:59
+msgid "Refresh"
+msgstr "刷新"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:248
+msgid "Reset failed (%s). The configuration is unchanged."
+msgstr "重置未完成（%s）。配置未改变。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:202
+msgid "Reset to factory defaults"
+msgstr "恢复出厂设置"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:315
+msgid "Rules in firewall"
+msgstr "防火墙中的规则数"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:350
+msgid ""
+"Rules without a matching binding: %s. The next ifup or reload removes them."
+msgstr "没有对应绑定的规则：%s。下次 ifup 或 reload 会将其删除。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:120
+msgid "Seconds, 1..3600."
+msgstr "秒，1..3600。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:137
+msgid ""
+"Seconds, 1..3600: how often pppd checks that the provider link is alive."
+msgstr "秒，1..3600：pppd 检查运营商链路存活的频率。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:125
+msgid "Seconds, 1..86400."
+msgstr "秒，1..86400。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:131
+msgid "Seconds, 1..86400. Applied when pppd rejected the username/password."
+msgstr "秒，1..86400。当 pppd 拒绝用户名/密码时使用。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:85
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:195
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:311
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:99
+msgid "Session"
+msgstr "会话"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:349
+msgid "Session \"%s\" already has MAC %s bound (a session has one binding)"
+msgstr "会话 \"%s\" 已绑定 MAC %s（每个会话只能有一个绑定）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:71
+msgid ""
+"Session \"%s\" cannot be deleted: MAC %s is bound to it. Delete the binding "
+"on the Bindings tab first."
+msgstr "无法删除会话 \"%s\"：已绑定 MAC %s。请先在“绑定”标签页删除该绑定。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:344
+msgid "Session \"%s\" is disabled or deleted — a binding to it does not work"
+msgstr "会话 \"%s\" 已禁用或删除 — 绑定不会生效"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:88
+msgid "Session MTU"
+msgstr "会话 MTU"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:105
+msgid "Session addressing mode"
+msgstr "会话地址模式"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:100
+msgid "Session enabled"
+msgstr "启用会话"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:257
+msgid "Session name is required"
+msgstr "会话名称不能为空"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:32
+msgid "Sessions"
+msgstr "会话"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:282
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:170
+msgid "Sessions (%d)"
+msgstr "会话（%d）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:158
+msgid ""
+"Set in /etc/config/network (interface mgmt section) and duplicated in DHCP "
+"option 3; it cannot be changed from this form."
+msgstr ""
+"在 /etc/config/network（interface mgmt 段）中设置，并重复为 DHCP 选项 3；此处"
+"无法修改。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:81
+msgid "Settings"
+msgstr "参数"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:370
+msgid "Settings: enabled %s; clients allowed by MAC: %s."
+msgstr "设置：已启用 %s；按 MAC 允许的客户端：%s。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:196
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:100
+msgid "State"
+msgstr "状态"
+
+#: luci-app-pppoe-bridge/root/usr/share/luci/menu.d/luci-app-pppoe-bridge.json:41
+msgid "Status"
+msgstr "状态"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:67
+msgid "Status unavailable"
+msgstr "状态不可用"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:59
+msgid "The BRAS does not answer: no reply to PPPoE discovery or LCP"
+msgstr "BRAS 无响应：PPPoE 发现或 LCP 没有回应"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:145
+msgid ""
+"The MAC list in /etc/config/pppoe-bridge has %d entries, of which the engine "
+"accepts %d: malformed and duplicate entries are dropped (the nft rule is "
+"built from the accepted ones only)."
+msgstr ""
+"/etc/config/pppoe-bridge 中的 MAC 列表共有 %d 条记录，引擎接受其中 %d 条：格"
+"式错误的条目和重复项会被丢弃（nft 规则仅按被接受的条目构建）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:67
+msgid ""
+"The PPPoE relay was not applied: most often the per-MAC ACL did not install"
+msgstr "PPPoE 中继未能生效：通常是按 MAC 的 ACL 未安装"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:116
+msgid ""
+"The PPPoE session goes out with the MAC of the bound client (macvlan "
+"pvmacN): the BRAS sees the session as the client device itself. Exactly one "
+"binding is required; a session with this option but without a binding is not "
+"brought up and waits for a binding."
+msgstr ""
+"PPPoE 会话使用已绑定客户端的 MAC（macvlan pvmacN）发出：BRAS 将这条会话视为客"
+"户端设备本身。必须只有一条绑定；启用该选项但没有绑定的会话不会建立，处于等待"
+"绑定状态。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:63
+msgid ""
+"The client rejected the assigned address (DHCPDECLINE): it sees a foreign "
+"reply to the ARP of its address"
+msgstr ""
+"客户端拒绝了分配的地址（DHCPDECLINE）：它收到了针对该地址 ARP 的其它应答"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:104
+msgid ""
+"The client sees the whole provider /24 as its own network: the device "
+"answers ARP requests for neighbour addresses on behalf of the client. Keep "
+"it off: with it on, clients (macOS) reject the assigned IP after an ARP "
+"conflict (DHCPDECLINE) — live acceptance 15.10.2026. Not needed in strict32 "
+"mode."
+msgstr ""
+"客户端把整个运营商 /24 视为自身网段：设备以客户端名义应答邻居地址的 ARP 请"
+"求。请保持关闭：开启后客户端（macOS）会因 ARP 冲突而拒绝所分配的地址"
+"（DHCPDECLINE）——2026.10.15 现场验证。strict32 模式下不需要。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:65
+msgid ""
+"The client segment did not come up or dnsmasq rejected the configuration"
+msgstr "客户端网段未能启动，或 dnsmasq 拒绝了配置"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:145
+msgid ""
+"The deprecated global setting settings.inbound_mode=%s is still in /etc/"
+"config/pppoe-bridge. The engine applies it only to bindings that have no "
+"mode of their own. Set the mode on every binding here and delete the old "
+"setting — otherwise the policy is easy to misread."
+msgstr "/etc/config/pppoe-bridge 中仍保留着已弃用的全局设置 settings.inbound_mode=%s。引擎仅对没有自身模式的绑定应用它。请在此为每个绑定设置模式并删除旧设置 — 否则策略很容易被误读。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:300
+msgid ""
+"The deprecated global setting settings.inbound_mode=%s is still in the "
+"configuration: the engine applies it only to bindings that have no mode of "
+"their own. Set the mode on every binding."
+msgstr "配置中仍保留着已弃用的全局设置 settings.inbound_mode=%s：引擎仅对没有自身模式的绑定应用它。请为每个绑定设置模式。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:78
+msgid ""
+"The device relays PPPoE frames between the client bridge and the provider "
+"port, so LAN clients can bring up their own sessions with the provider. The "
+"setting lives in /etc/config/pppoe-bridge (section relay) and is applied "
+"with \"Save & Apply\": the engine lays out the package config, installs the "
+"one-way guard and the per-MAC filter, then starts or stops the pppoe-relay "
+"service."
+msgstr ""
+"设备在客户端网桥与运营商端口之间转发 PPPoE 帧，因此 LAN 客户端可以与运营商建"
+"立自己的会话。设置保存在 /etc/config/pppoe-bridge（relay 段），通过「保存并应"
+"用」生效：引擎生成软件包配置、安装单向保护与基于 MAC 的过滤，然后启动或停止 "
+"pppoe-relay 服务。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:185
+msgid ""
+"The engine did not answer /etc/init.d/pppoe-bridge status: the service is "
+"stopped or the script is missing."
+msgstr "引擎未响应 /etc/init.d/pppoe-bridge status：服务已停止或脚本缺失。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:174
+msgid ""
+"The engine service is not registered in procd: it was started outside /etc/"
+"init.d"
+msgstr "procd 中没有引擎服务：它不是通过 /etc/init.d 启动的"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:172
+msgid ""
+"The form still works — its values are read from /etc/config/pppoe-bridge. "
+"Make sure rpcd is running and the rpcd-mod-ucode package is installed."
+msgstr ""
+"表单仍然可用 — 其取值直接来自 /etc/config/pppoe-bridge。请确认 rpcd 正在运行"
+"并已安装 rpcd-mod-ucode 软件包。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:194
+msgid ""
+"The pppoe-relay service is not running (%s): the engine could not apply the "
+"configuration. Look at the Diagnostics tab."
+msgstr "pppoe-relay 服务未运行（%s）：引擎无法应用配置。请查看「诊断」页面。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:191
+msgid "The pppoe-relay service is running."
+msgstr "pppoe-relay 服务正在运行。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:61
+msgid ""
+"The provider dropped the session (LCP terminated or termination on timeout)"
+msgstr "运营商断开了会话（LCP terminated 或超时终止）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:331
+msgid "The range start is greater than its end"
+msgstr "范围的起始值大于结束值"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:157
+msgid ""
+"The relay is one-way: only sessions initiated from the LAN are served, and "
+"PPPoE frames addressed to other MACs on the provider port are dropped, so "
+"foreign clients on the same segment are not affected. This requires the "
+"provider port to be a port of its own (not a shared switch of the provider)."
+msgstr ""
+"中继是单向的：只服务从 LAN 发起的会话，发往运营商端口上其他 MAC 的 PPPoE 帧会"
+"被丢弃，因此同一网段上的其他客户端不受影响。为此，运营商端口必须是独立端口"
+"（而不是运营商的共享交换机）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:81
+msgid ""
+"The relay section is created by the device image. Only the switch and the "
+"client list are edited here: the ports inherit settings.wan_device and "
+"settings.lan_device, the session limit and the idle timeout keep the engine "
+"defaults (64 sessions, 600 s)."
+msgstr ""
+"relay 段由设备镜像创建。此处仅修改开关与客户端列表：端口继承 "
+"settings.wan_device 和 settings.lan_device，会话上限与空闲超时保持引擎默认值"
+"（64 个会话、600 秒）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:366
+msgid "The relay section is in /etc/config/pppoe: server %s, client %s."
+msgstr "中继配置段已在 /etc/config/pppoe 中：服务端 %s，客户端 %s。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:368
+msgid ""
+"The relay section is not in /etc/config/pppoe: the engine did not lay it out "
+"(the relay cannot pass frames to the package daemon)."
+msgstr ""
+"/etc/config/pppoe 中没有中继配置段：引擎未写入（中继无法把帧交给软件包中的守"
+"护进程）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:188
+msgid ""
+"The relay service state is unknown: /etc/init.d/pppoe-relay is not available "
+"(is the rp-pppoe-relay package installed?)."
+msgstr ""
+"中继服务状态未知：/etc/init.d/pppoe-relay 不可用（是否已安装 rp-pppoe-relay "
+"软件包？）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:170
+msgid "The relay state is unavailable: rpcd did not return it."
+msgstr "中继状态不可用：rpcd 未返回该数据。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:155
+msgid ""
+"The section is created by the image. The pool starts at an offset from the "
+"network address: start=2 is the first address after the device."
+msgstr ""
+"该段由固件创建。地址池从网络地址起按起始偏移开始：start=2 即设备之后的第一个"
+"地址。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:55
+msgid ""
+"The settings section is created by the device image; all options are "
+"optional — an empty option means the engine default."
+msgstr "settings 段由设备固件创建；所有选项均为可选 — 留空表示使用引擎默认值。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:293
+msgid "This MAC is already bound to session \"%s\""
+msgstr "该 MAC 已绑定到会话 \"%s\""
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:62
+msgid ""
+"This is a normal disconnect and the engine redials by itself; if drops are "
+"frequent, ask the operator (LCP echo interval and failure count)."
+msgstr ""
+"这是正常的断开，引擎会自动重拨；若频繁掉线，请咨询运营商（LCP 回声间隔与失败"
+"次数）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:58
+msgid ""
+"USB Ethernet emulation class of the management port. RNDIS is for Windows, "
+"ECM/NCM for Linux/macOS. A mode change takes effect after a device reboot."
+msgstr ""
+"管理端口的 USB 以太网模拟类型。RNDIS 适用于 Windows，ECM/NCM 适用于 Linux/"
+"macOS。模式变更在设备重启后生效。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:385
+msgid "USB controller (UDC): %s."
+msgstr "USB 控制器（UDC）：%s。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:57
+msgid "USB emulation mode (management port)"
+msgstr "USB 模拟模式（管理端口）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:382
+msgid "USB gadget"
+msgstr "USB 模拟网卡"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:33
+msgid ""
+"Up to %d sessions; the name is up to %d characters (letters, digits, \"-\", "
+"\"_\"). Built-in names (wan, lan, mgmt) are taken."
+msgstr ""
+"最多 %d 个会话；名称最多 %d 个字符（字母、数字、\"-\"、\"_\"）。内置名称"
+"（wan、lan、mgmt）已被占用。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:103
+msgid "Uptime"
+msgstr "运行时间"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:79
+msgid "Username"
+msgstr "用户名"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:84
+msgid "Username is required"
+msgstr "用户名不能为空"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:128
+msgid "WAN-MAC: %s (macvlan %s)"
+msgstr "WAN-MAC：%s（macvlan %s）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:237
+msgid "WAN-MAC: %s (macvlan %s) — the session goes out with the client MAC"
+msgstr "WAN-MAC：%s（macvlan %s）— 会话使用客户端 MAC 发出"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:57
+msgid "Wrong login or password: the BRAS rejected authentication"
+msgstr "用户名或密码错误：BRAS 拒绝了认证"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:139
+msgid "addressing: %s — no address assigned (fix the conflict and reload)"
+msgstr "地址配置：%s — 未分配地址（消除冲突后执行 reload）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:137
+msgid "addressing: %s — the session is served as net24"
+msgstr "地址配置：%s — 会话按 net24 模式处理"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:104
+msgid ""
+"all (default) — the client is reachable from the provider network on any "
+"port and protocol: the device is a transparent bridge for this client. none "
+"— new inbound connections are denied, only replies to connections the client "
+"initiates pass. ports — only the destination ports of the list below are "
+"open (tcp and udp); ICMP is not covered."
+msgstr "all（默认）— 客户端在运营商网络中任意端口和协议均可访问：对该客户端，设备相当于透明网桥。none — 拒绝新的入站连接，仅放行客户端主动发起的连接的应答。ports — 仅开放下方列表中的目的端口（tcp 和 udp）；不覆盖 ICMP。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:372
+msgid "all LAN clients"
+msgstr "所有 LAN 客户端"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:105
+msgid "all — all inbound connections (default)"
+msgstr "all——允许所有入站连接（默认）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:332
+msgid "all — any port and protocol"
+msgstr "all — 所有端口和协议"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:107
+msgid "as in general settings"
+msgstr "与全局设置相同"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:80
+msgid "back up"
+msgstr "已重新建立"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:262
+msgid ""
+"client MAC mode is on, but the session has no binding: it waits for a "
+"binding and is not brought up"
+msgstr "客户端 MAC 模式已开启，但会话没有绑定：正在等待绑定，不会建立"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:268
+msgid ""
+"client MAC mode is on, but validation failed (%s): the session is not "
+"brought up"
+msgstr "客户端 MAC 模式已开启，但校验失败（%s）：会话不会建立"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:132
+msgid "client MAC mode: validation failed (%s) — the session is not brought up"
+msgstr "客户端 MAC 模式：校验失败（%s）— 会话不会建立"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:130
+msgid "client MAC mode: waiting for a binding — the session is not brought up"
+msgstr "客户端 MAC 模式：等待绑定 — 会话不会建立"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:228
+msgid "device %s is missing: the session is not up yet"
+msgstr "设备 %s 不存在：会话尚未建立"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:51
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:145
+msgid "down"
+msgstr "未建立"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:108
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:120
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:75
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:43
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:55
+msgid "empty reply"
+msgstr "响应为空"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:228
+msgid "firstboot exited with code %s — the configuration was NOT erased."
+msgstr "firstboot 退出码为 %s — 配置未被擦除。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:218
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:124
+msgid ""
+"invalid session name — the engine skips it ([A-Za-z0-9_-], no more than 9 "
+"characters)"
+msgstr "会话名称无效 — 引擎会跳过（[A-Za-z0-9_-]，最多 9 个字符）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:78
+msgid "link or dial failure"
+msgstr "链路中断或拨号失败"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:400
+msgid ""
+"logread did not answer: the log is unavailable (the journal lives in RAM and "
+"is cleared on reboot)."
+msgstr "logread 无响应：日志不可用（日志存放在内存中，重启后清空）。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:249
+msgid ""
+"macvlan MAC %s differs from the bound MAC %s: reload the engine (the session "
+"is restarted and the device is recreated)"
+msgstr ""
+"macvlan 的 MAC %s 与绑定 MAC %s 不一致：请重启引擎（会话将重启，设备将重建）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:154
+msgid "mgmt DHCP pool"
+msgstr "mgmt DHCP 地址池"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:389
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:390
+msgid "missing"
+msgstr "不存在"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:51
+msgid "more than one binding"
+msgstr "绑定了多个客户端"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:111
+msgid "net24 — /24, gateway <IP>.1 (compatibility)"
+msgstr "net24 — /24，网关 <IP>.1（兼容）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:109
+msgid "net24 — the client sees the provider /24 (compatible with everything)"
+msgstr "net24 — 客户端看到运营商的 /24（兼容所有客户端）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:110
+msgid "net30 — /30, gateway is the other address of the block (default)"
+msgstr "net30 — /30，网关为块中的另一个地址（默认）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:108
+msgid ""
+"net30 — /30, gateway is the other address of the block (fixes provider "
+"neighbours)"
+msgstr "net30 — /30，网关为块中的另一个地址（修复运营商邻居的连通性）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:109
+msgid ""
+"net30 — the client gets the session IP with a /30 mask, and the device takes "
+"the other usable address of the same /30 block: the client and its gateway "
+"are neighbours, so the client never ARPs provider /24 neighbours (the net24 "
+"defect). Works with every DHCP client, macOS included. net24 — the client "
+"sees the whole provider /24 (compatibility). strict32 — exactly /32 plus a "
+"default route via options 121/249 (Linux, recent Windows; macOS parses "
+"121/249 incorrectly). A single session can override the mode on the PPPoE "
+"sessions tab."
+msgstr ""
+"net30 — 客户端获得会话 IP 和 /30 掩码，设备占用同一 /30 块中的另一个可用地"
+"址：客户端与其网关互为邻接，因此客户端不会直接 ARP 运营商 /24 的邻居（net24 "
+"的缺陷）。适用于所有 DHCP 客户端，包括 macOS。net24 — 客户端看到整个运营商 /"
+"24（兼容模式）。strict32 — 恰好 /32，默认路由通过选项 121/249（Linux、较新的 "
+"Windows；macOS 对 121/249 的解析不正确）。可在“PPPoE 会话”标签页为单个会话覆"
+"盖此模式。"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:371
+msgid "no"
+msgstr "否"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:50
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:221
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:151
+msgid "no binding"
+msgstr "无绑定"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:154
+msgid "no lease"
+msgstr "无租约"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:330
+msgid "none — inbound connections are denied"
+msgstr "none — 拒绝入站连接"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:106
+msgid "none — no inbound connections"
+msgstr "none——禁止入站连接"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/bindings.js:107
+msgid "ports — only the listed ports"
+msgstr "ports——仅列出的端口"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:327
+msgid "ports: %s"
+msgstr "ports：%s"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:328
+msgid "ports: the list is empty — inbound connections are denied"
+msgstr "ports：列表为空 — 拒绝入站连接"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:389
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:390
+msgid "present"
+msgstr "存在"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:169
+msgid "procd did not answer: the service state is unknown"
+msgstr "procd 无响应：服务状态未知"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:173
+msgid ""
+"procd service is active but has no config.change trigger: «Save & Apply» "
+"does NOT restart the engine — run /etc/init.d/pppoe-bridge reload"
+msgstr ""
+"procd 服务处于活动状态，但没有 config.change 触发器：“保存并应用”不会重启引擎"
+"——请执行 /etc/init.d/pppoe-bridge reload"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:171
+msgid ""
+"procd service is active, the config.change trigger is registered: «Save & "
+"Apply» restarts the engine"
+msgstr ""
+"procd 服务处于活动状态，config.change 触发器已注册：“保存并应用”会重启引擎"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:135
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:35
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:171
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:195
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:70
+msgid "reason not given"
+msgstr "未说明原因"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:52
+msgid "retry pause"
+msgstr "重拨暂停"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:161
+msgid "retry pause: reason %s, retry in %s s (next pause %s s)"
+msgstr "重拨等待：原因 %s，%s 秒后重试（之后等待 %s 秒）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:39
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/passthrough.js:41
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:26
+msgid "rpcd returned an unexpected reply"
+msgstr "rpcd 返回了意外的响应"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:216
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:119
+msgid "session disabled (enabled=0)"
+msgstr "会话已禁用（enabled=0）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:425
+msgid "session name, up to %d characters"
+msgstr "会话名称，最多 %d 个字符"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:79
+msgid "stopped"
+msgstr "已停止"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/management.js:112
+msgid "strict32 — /32 + route via options 121/249"
+msgstr "strict32 — /32 + 通过选项 121/249 下发路由"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/sessions.js:110
+msgid "strict32 — the client gets exactly /32 (options 121/249 required)"
+msgstr "strict32 — 客户端获得精确的 /32（需要 DHCP 选项 121/249）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:56
+msgid "the bound MAC belongs to the device itself"
+msgstr "绑定的 MAC 属于设备本身"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:256
+msgid ""
+"the bound MAC has no lease: the client may have changed its MAC or has not "
+"requested an address yet (the session keeps the bound MAC)"
+msgstr ""
+"绑定的 MAC 没有租约：客户端可能更换了 MAC，或尚未请求地址（会话仍使用绑定的 "
+"MAC）"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:57
+msgid "the bound MAC is already used by another client MAC session"
+msgstr "绑定的 MAC 已被另一条客户端 MAC 模式的会话使用"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:54
+msgid "the bound MAC is broadcast"
+msgstr "绑定的 MAC 是广播地址"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:52
+msgid "the bound MAC is malformed"
+msgstr "绑定的 MAC 格式不正确"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:55
+msgid "the bound MAC is not unicast"
+msgstr "绑定的 MAC 不是单播地址"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/pppoe-bridge/common.js:53
+msgid "the bound MAC is zero"
+msgstr "绑定的 MAC 全为零"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:244
+msgid ""
+"the macvlan device %s is missing: it is created by netifd when the session "
+"is brought up"
+msgstr "缺少 macvlan 设备 %s：它由 netifd 在会话建立时创建"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:360
+msgid "the relay service did not answer"
+msgstr "中继服务无响应"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:94
+msgid "unknown reason"
+msgstr "未知原因"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:334
+msgid "unrecognised mode: %s"
+msgstr "无法识别的模式：%s"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:50
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/status.js:145
+msgid "up"
+msgstr "已建立"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:77
+msgid "wrong login or password"
+msgstr "用户名或密码错误"
+
+#: luci-app-pppoe-bridge/htdocs/luci-static/resources/view/pppoe-bridge/diagnostics.js:371
+msgid "yes"
+msgstr "是"

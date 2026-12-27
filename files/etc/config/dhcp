@@ -1,0 +1,76 @@
+# /etc/config/dhcp — dnsmasq R2S PPPoE Bridge (карты S1 «каркас», S2 «движок»).
+#
+# Два независимых инстанса dnsmasq (OpenWrt поднимает по процессу на секцию
+# `config dnsmasq`):
+#
+#   'mgmt'    — управление: br-mgmt, 10.67.0.0/24, DNS+DHCP. Первый адрес пула
+#               10.67.0.2 (статик-лиз не нужен: начало пула = .2), шлюз/DNS
+#               10.67.0.1. Инстанс назван явно (имя нужно, чтобы секции
+#               `config dhcp` можно было привязать опцией instance).
+#   'clients' — клиентский мост br-lan (карта S2): только DHCP, DNS выключен
+#               (port 0). Адреса клиентам выдаются ровно как IP их PPPoE-сессии
+#               и только по MAC из /etc/config/pppoe-bridge:binding — динамический
+#               пул отсутствует, чужие MAC игнорируются (dhcp-ignore=#known,
+#               файл /etc/dnsmasq.clients.conf). Диапазоны/выдачи/опции
+#               генерирует /etc/init.d/pppoe-bridge (описание — docs/pppoe-engine.md).
+#
+# Инстансы разделены намеренно: секция `config dhcp 'lan'` с ignore=1 (S1: DHCP
+# на клиентском порту выключен) применяется к инстансу из опции instance и не
+# глушит DHCP клиентского инстанса (в dnsmasq.init секции без `instance`
+# попадают во ВСЕ инстансы — filter_dnsmasq()).
+
+config dnsmasq 'mgmt_dns'
+	option domainneeded '1'
+	option localise_queries '1'
+	option rebind_protection '1'
+	option rebind_localhost '1'
+	option local '/lan/'
+	option domain 'lan'
+	option expandhosts '1'
+	option authoritative '1'
+	option readethers '1'
+	option leasefile '/tmp/dhcp.leases'
+	option resolvfile '/tmp/resolv.conf.d/resolv.conf.auto'
+	option localservice '1'
+	option ednspacket_max '1232'
+	# слушать только адреса mgmt-интерфейса (br-mgmt), не 0.0.0.0
+	option nonwildcard '1'
+	list interface 'mgmt'
+
+config dnsmasq 'clients'
+	# DNS в клиентском сегменте не обслуживаем: клиент получает DNS-серверы
+	# провайдера опцией 6 (их подставляет движок). port 0 — DNS выключен.
+	option port '0'
+	option noresolv '1'
+	# отдельный файл аренд: инстансы не должны делить один leasefile
+	option leasefile '/tmp/dhcp.clients.leases'
+	option nonwildcard '1'
+	option authoritative '1'
+	list interface 'lan'
+
+# Пул 10.67.0.2–10.67.0.50 (start=2 — смещение от адреса сети, limit=49).
+config dhcp 'mgmt'
+	option interface 'mgmt'
+	option instance 'mgmt_dns'
+	option start '2'
+	option limit '49'
+	option leasetime '12h'
+	# Сегмент чисто управленческий: ни шлюз, ни DNS клиенту не нужны,
+	# а выданный default gateway может перетянуть маршрутизацию ПК.
+	# Пустые опции 3/6 подавляют штатную отдачу router/DNS (dnsmasq по
+	# умолчанию отдаёт адрес интерфейса в обеих).
+	list dhcp_option '3'
+	list dhcp_option '6'
+
+# DHCP-серверов на wan/lan средствами UCI нет: wan — физический порт провайдера,
+# lan — клиентский мост (его DHCP живёт в инстансе 'clients', диапазоны
+# генерирует движок). Секции нужны ради --no-dhcp-interface и триггеров netifd.
+config dhcp 'wan'
+	option interface 'wan'
+	option instance 'mgmt_dns'
+	option ignore '1'
+
+config dhcp 'lan'
+	option interface 'lan'
+	option instance 'mgmt_dns'
+	option ignore '1'

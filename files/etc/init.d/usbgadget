@@ -1,0 +1,599 @@
+#!/bin/sh /etc/rc.common
+#
+# usbgadget — USB-composite-гаджет на OTG-порту NanoPi R2S (MicroUSB/USB-C).
+#
+# Что делает:
+#   1) собирает через configfs гаджет «Ethernet + ACM-консоль»:
+#        functions/<rndis|ecm|ncm>.usb0  — управляющий Ethernet-адаптер
+#        functions/acm.GS0              — последовательная консоль (/dev/ttyGS0)
+#      класс Ethernet-функции берётся из /etc/config/pppoe-bridge:
+#        settings.usb_mode   = rndis | ecm | ncm   (по умолчанию rndis)
+#        settings.usb_serial = 1 | 0               (ACM-консоль, по умолчанию 1)
+#   2) привязывает гаджет к UDC контроллера DWC2 — он в device-режиме благодаря
+#      патчу DTS (build/patches/900-...-usb20-otg-peripheral.patch);
+#   3) держит гаджет под надзором (карта S14): фоновый цикл раз в ~5 с следит,
+#      что гаджет собран и привязан, а usb0 входит в br-mgmt:
+#        - usb0 исчез и появился заново (ПК перезагрузился → хост ресетнул
+#          шину → гаджет пере-энумерировался) — порт возвращается в мост, и
+#          РОВНО ОДИН раз на событие dropbear/uhttpd перечитывают конфигурацию;
+#        - usb0 есть, а carrier пропал (хост ресетнул шину, драйвер гаджета
+#          остался в рассоединении) — пере-bind UDC как лечение;
+#        - консоль ttyGS0 потеряла процесс (login из /etc/inittab) — login
+#          поднимается заново.
+#      События пишутся в logread с тегом usbgadget.
+#
+# Приёмка 18.10.2026 (образ S13): после перезагрузки Mac его USB-хост ресетил
+# шину, гаджет пере-энумерировался, но usb0 на R2S не возвращался в br-mgmt —
+# прежний attach_watch был ОДНОРАЗОВЫМ (ждал ≤60 с при boot и завершался, а
+# повторное появление usb0 никем не обрабатывалось). Теперь цикл надзора
+# живёт до stop/restart сервиса.
+#
+# Смена режима:   uci set pppoe-bridge.settings.usb_mode='ecm'; uci commit
+#                 /etc/init.d/usbgadget restart
+# START=19 — до сети (S20network): интерфейс управления поднимаем как можно
+# раньше, а привязка к мосту выполняется асинхронно (цикл надзора).
+#
+# Питание гаджета — VBUS того же порта: стабильная работа требует USB-порта
+# ПК с бюджетом ≥2.5 Вт (USB 2.0 впритык, рекомендуем USB 3.x) — см.
+# docs/research/landscape.md п.1.5.
+
+START=19
+STOP=90
+EXTRA_COMMANDS="status"
+EXTRA_HELP="\tstatus\tПоказать режим гаджета, состояние UDC/netdev и надзора"
+
+GADGET_NAME="pppoe-bridge"
+BRIDGE="br-mgmt"
+NETDEV="usb0"
+SERIAL_DEV="ttyGS0"
+
+# Пути — переменными: хостовому тесту (tests/usbgadget-test.sh) нужно
+# подставить фикстуру вместо /sys, /dev и /proc. В бою значения по умолчанию.
+CFGFS="${PB_CFGFS:-/sys/kernel/config}"
+SYS_NET="${PB_SYS_NET:-/sys/class/net}"
+SYS_UDC="${PB_SYS_UDC:-/sys/class/udc}"
+RUN_DIR="${PB_RUN_DIR:-/var/run}"
+DEV_DIR="${PB_DEV_DIR:-/dev}"
+PROC_DIR="${PB_PROC_DIR:-/proc}"
+INITD_DIR="${PB_INITD_DIR:-/etc/init.d}"
+LOGIN_BIN="${PB_LOGIN:-/usr/libexec/login.sh}"
+
+GADGET_DIR="$CFGFS/usb_gadget/$GADGET_NAME"
+PIDFILE="$RUN_DIR/usbgadget-supervisor.pid"
+
+# Чем и из какого файла поднимать процесс надзора (см. supervisor_start).
+# rc.common кладёт путь к скрипту в $initscript; при запуске из теста —
+# PB_INITS; значение по умолчанию — штатный путь в образе.
+SH_BIN="${PB_SH_BIN:-/bin/sh}"
+INITS_PATH="${initscript:-${PB_INITS:-/etc/init.d/usbgadget}}"
+
+# Тайминги надзора (карта S14). PB_* — только для тестов.
+INTERVAL="${PB_USBGADGET_INTERVAL:-5}"                  # период цикла, с
+BOOT_WAIT="${PB_USBGADGET_BOOT_WAIT:-60}"               # первичное ожидание, с
+CARRIER_GRACE="${PB_USBGADGET_CARRIER_GRACE:-10}"       # терпение без carrier, с
+REBIND_COOLDOWN="${PB_USBGADGET_REBIND_COOLDOWN:-15}"   # первая пауза пере-bind, с
+REBIND_MAX="${PB_USBGADGET_REBIND_MAX:-120}"            # потолок паузы пере-bind
+CONSOLE_COOLDOWN="${PB_USBGADGET_CONSOLE_COOLDOWN:-60}" # пауза между login, с
+GADGET_RETRY="${PB_USBGADGET_GADGET_RETRY:-60}"         # пауза пересборки гаджета
+
+# Идентификаторы USB: Linux Foundation «Multifunction Composite Gadget»
+# (стандартный VID/PID для составных гаджетов ядра).
+ID_VENDOR="0x1d6b"
+ID_PRODUCT="0x0104"
+BCD_DEVICE="0x0100"
+BCD_USB="0x0200"
+MAX_POWER="250"			# единица = 2 мА (USB 2.0) → 500 мА
+
+. /lib/functions.sh
+. /lib/functions/system.sh
+
+log() { logger -t usbgadget -p daemon.notice "$*"; }
+
+load_settings() {
+	config_load pppoe-bridge
+	config_get USB_MODE settings usb_mode rndis
+	config_get_bool USB_SERIAL settings usb_serial 1
+}
+
+eth_function() {
+	case "$USB_MODE" in
+		rndis|ecm|ncm) echo "$USB_MODE" ;;
+		*) log "usb_mode='$USB_MODE' неизвестен — использую rndis"; echo "rndis" ;;
+	esac
+}
+
+# MAC-адреса гаджета. База — тот же MAC, который штатный board.d таргета
+# выдаёт интерфейсу wan (из CID SD-карты: wan=CID, lan=CID+1 —
+# target/linux/rockchip/armv8/base-files/etc/board.d/02_network). Смещения
+# +2 (устройство) и +3 («хостовый» адаптер на стороне ПК) свободны и дают
+# стабильные адреса между перезагрузками — иначе Windows/Linux видят новый
+# адаптер при каждом включении.
+gadget_macs() {
+	local base
+	base="$(macaddr_generate_from_mmc_cid mmcblk0 2>/dev/null)"
+	# валидация формата: при недоступном CID функция возвращает '00:'
+	# (непусто!) — наивная проверка на непустоту ловит мусор (QA S1)
+	case "$base" in
+		??:??:??:??:??:??) ;;
+		*) base="" ;;
+	esac
+	[ -n "$base" ] || base="$(cat "$SYS_NET/eth0/address" 2>/dev/null)"
+	case "$base" in
+		??:??:??:??:??:??) ;;
+		*) base="" ;;
+	esac
+	if [ -z "$base" ]; then
+		base="02:0a:1b:2c:3d:4e"
+		log "базовый MAC не определён, гаджет получит локальный $base"
+	fi
+	DEV_MAC="$(macaddr_add "$base" 2)"
+	HOST_MAC="$(macaddr_add "$base" 3)"
+}
+
+mount_configfs() {
+	[ -d "$CFGFS/usb_gadget" ] && return 0
+	mkdir -p "$CFGFS"
+	grep -qs " $CFGFS " /proc/mounts || mount -t configfs none "$CFGFS" || {
+		log "не удалось смонтировать configfs"; return 1; }
+	[ -d "$CFGFS/usb_gadget" ] || {
+		log "configfs без usb_gadget — не загружен libcomposite?"; return 1; }
+	return 0
+}
+
+load_modules() {
+	local eth="$1"
+	modprobe libcomposite 2>/dev/null
+	case "$eth" in
+		rndis) modprobe usb_f_rndis 2>/dev/null ;;
+		ecm)   modprobe usb_f_ecm   2>/dev/null ;;
+		ncm)   modprobe usb_f_ncm   2>/dev/null ;;
+	esac
+	[ "$USB_SERIAL" = "1" ] && modprobe usb_f_acm 2>/dev/null
+	return 0
+}
+
+# --- сборка гаджета ---------------------------------------------------------
+create_gadget() {
+	local eth="$1"
+
+	load_modules "$eth"
+	mount_configfs || return 1
+	[ -d "$GADGET_DIR" ] && destroy_gadget
+
+	mkdir -p "$GADGET_DIR" || return 1
+
+	echo "$ID_VENDOR"  > "$GADGET_DIR/idVendor"
+	echo "$ID_PRODUCT" > "$GADGET_DIR/idProduct"
+	echo "$BCD_DEVICE" > "$GADGET_DIR/bcdDevice"
+	echo "$BCD_USB"    > "$GADGET_DIR/bcdUSB"
+
+	mkdir -p "$GADGET_DIR/strings/0x409"
+	echo "FriendlyARM"                > "$GADGET_DIR/strings/0x409/manufacturer"
+	echo "R2S PPPoE Bridge management" > "$GADGET_DIR/strings/0x409/product"
+	# serialnumber без двоеточий: Windows кеширует RNDIS-адаптер по паре
+	# VID/PID/serial, стабильный serial = один и тот же адаптер между загрузками
+	echo "$DEV_MAC" | tr -d ':'       > "$GADGET_DIR/strings/0x409/serialnumber"
+
+	mkdir -p "$GADGET_DIR/configs/c.1/strings/0x409"
+	echo "$MAX_POWER"                 > "$GADGET_DIR/configs/c.1/MaxPower"
+	echo "management"                 > "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
+
+	# --- Ethernet-функция ---
+	mkdir -p "$GADGET_DIR/functions/$eth.usb0" || return 1
+	echo "$DEV_MAC"  > "$GADGET_DIR/functions/$eth.usb0/dev_addr"
+	echo "$HOST_MAC" > "$GADGET_DIR/functions/$eth.usb0/host_addr"
+	# симлинки configfs резолвятся от текущего корня/абсолютного пути,
+	# поэтому даём полные пути (см. fs/configfs/symlink.c: kern_path)
+	ln -s "$GADGET_DIR/functions/$eth.usb0" "$GADGET_DIR/configs/c.1/" || return 1
+
+	if [ "$eth" = "rndis" ]; then
+		# Windows: MS OS descriptors — без них RNDIS-устройство в Windows
+		# не поднимается (compatible_id=RNDIS + линк конфигурации в os_desc).
+		# mkdir -p идемпотентен: на configfs эти каталоги создаёт ядро при
+		# создании функции, повторный mkdir -p ничего не меняет.
+		mkdir -p "$GADGET_DIR/functions/rndis.usb0/os_desc/interface.rndis"
+		mkdir -p "$GADGET_DIR/os_desc"
+		echo "RNDIS"    > "$GADGET_DIR/functions/rndis.usb0/os_desc/interface.rndis/compatible_id"
+		echo "5162001"  > "$GADGET_DIR/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id"
+		echo "1"        > "$GADGET_DIR/os_desc/use"
+		echo "0xcd"     > "$GADGET_DIR/os_desc/b_vendor_code"
+		echo "MSFT100"  > "$GADGET_DIR/os_desc/qw_sign"
+		ln -s "$GADGET_DIR/configs/c.1" "$GADGET_DIR/os_desc/" || return 1
+	fi
+
+	# --- ACM-консоль (/dev/ttyGS0), procd сам поднимает на ней login ---
+	if [ "$USB_SERIAL" = "1" ]; then
+		mkdir -p "$GADGET_DIR/functions/acm.GS0" || return 1
+		ln -s "$GADGET_DIR/functions/acm.GS0" "$GADGET_DIR/configs/c.1/" || return 1
+	fi
+
+	# --- привязка к UDC (после этого появляются usb0 и ttyGS0) ---
+	local udc
+	udc="$(udc_name)"
+	if [ -z "$udc" ]; then
+		log "нет UDC в $SYS_UDC — dwc2 не в device-режиме (DTS-патч применён?)"
+		return 1
+	fi
+	echo "$udc" > "$GADGET_DIR/UDC" || return 1
+	log "гаджет собран: usb_mode=$eth usb_serial=$USB_SERIAL udc=$udc"
+	return 0
+}
+
+destroy_gadget() {
+	[ -d "$GADGET_DIR" ] || return 0
+	# порядок строго обратный сборке: UDC → функции → конфигурации → каталоги
+	echo "" > "$GADGET_DIR/UDC" 2>/dev/null
+	# симлинк MS OS descriptors создаётся как os_desc/c.1 (create_gadget),
+	# каталога configs/c.1/os_desc ядро не создаёт — разбираем то, что есть
+	rm -f "$GADGET_DIR"/os_desc/* 2>/dev/null
+	rm -f "$GADGET_DIR"/configs/c.1/*.usb0 "$GADGET_DIR"/configs/c.1/*.GS0 2>/dev/null
+	rmdir "$GADGET_DIR"/configs/c.1/strings/* 2>/dev/null
+	rmdir "$GADGET_DIR"/configs/c.1 2>/dev/null
+	rmdir "$GADGET_DIR"/functions/*/os_desc/interface.* 2>/dev/null
+	rmdir "$GADGET_DIR"/functions/*/os_desc 2>/dev/null
+	rmdir "$GADGET_DIR"/functions/* 2>/dev/null
+	rmdir "$GADGET_DIR"/strings/* 2>/dev/null
+	rmdir "$GADGET_DIR"/os_desc 2>/dev/null
+	rmdir "$GADGET_DIR" 2>/dev/null
+}
+
+# --- наблюдение за состоянием (sysfs) ---------------------------------------
+udc_name() { ls "$SYS_UDC" 2>/dev/null | head -n1; }
+
+udc_state() {
+	[ -n "$1" ] && cat "$SYS_UDC/$1/state" 2>/dev/null
+	return 0
+}
+
+gadget_bound() { cat "$GADGET_DIR/UDC" 2>/dev/null; }
+
+netdev_present() { [ -e "$SYS_NET/$NETDEV" ]; }
+
+bridge_present() { [ -e "$SYS_NET/$BRIDGE" ]; }
+
+# Порт моста? У netdev в sysfs есть симлинк master → каталог моста;
+# basename и есть имя моста (br-mgmt). Порт в другом мосте даст другое имя.
+netdev_master() {
+	[ -e "$SYS_NET/$NETDEV/master" ] || return 0
+	readlink "$SYS_NET/$NETDEV/master" 2>/dev/null | sed 's#.*/##'
+}
+
+# IFF_UP — младший бит flags (0x1): последняя шестнадцатеричная цифра
+# нечётная. Без $((0x…)): hex-литералы в арифметике понимает не каждый sh.
+netdev_up() {
+	local f
+	f="$(cat "$SYS_NET/$NETDEV/flags" 2>/dev/null)" || return 1
+	f="${f#0[xX]}"
+	[ -n "$f" ] || return 1
+	case "$f" in
+		*[13579bBdDfF]) return 0 ;;
+	esac
+	return 1
+}
+
+netdev_carrier() {
+	[ "$(cat "$SYS_NET/$NETDEV/carrier" 2>/dev/null)" = "1" ]
+}
+
+now() { date +%s; }
+
+# Пора ли повторять действие: с прошлой метки прошло не меньше <паузы>.
+due() {
+	[ "${2:-0}" -le 0 ] && return 0
+	[ $(( $(now) - ${1:-0} )) -ge "$2" ]
+}
+
+# --- действия надзора -------------------------------------------------------
+services_reload() {
+	local svc
+	for svc in dropbear uhttpd; do
+		[ -x "$INITD_DIR/$svc" ] && "$INITD_DIR/$svc" reload 2>/dev/null
+	done
+	return 0
+}
+
+# Пере-bind UDC: снять гаджет с контроллера и привязать заново. Лечит
+# «usb0 есть, carrier нет» — хост ресетнул шину, а gadget-драйвер остался
+# в рассоединении. Пауза между попытками растёт (см. SV_REBIND_WAIT).
+rebind_udc() {
+	local udc="$1"
+	[ -n "$udc" ] || return 1
+	log "carrier на $NETDEV нет — пере-bind UDC $udc"
+	echo "" > "$GADGET_DIR/UDC" 2>/dev/null
+	sleep 1
+	if echo "$udc" > "$GADGET_DIR/UDC" 2>/dev/null; then
+		log "UDC $udc привязан после пере-bind"
+	else
+		log "не удалось привязать UDC $udc после пере-bind"
+	fi
+	# пере-bind = пере-энумерация: после возврата carrier сервисы должны
+	# перечитать конфигурацию ровно один раз
+	SV_RELOAD_DONE=0
+	SV_PRESENT=0
+	SV_CARRIER_SINCE=0
+	SV_REBIND_WAIT=$((SV_REBIND_WAIT * 2))
+	[ "$SV_REBIND_WAIT" -gt "$REBIND_MAX" ] && SV_REBIND_WAIT="$REBIND_MAX"
+	return 0
+}
+
+# Живёт ли процесс на консоли ttyGS0? В образе её поднимает busybox init
+# строкой /etc/inittab: ttyGS0::askfirst:/usr/libexec/login.sh (после входа —
+# /bin/login и шелл). Поэтому смотрим и pgrep (getty-стиль), и владельца
+# устройства ввода: у него fd0 указывает на /dev/ttyGS0.
+console_holder() {
+	pgrep -f "getty.*$SERIAL_DEV" >/dev/null 2>&1 && return 0
+	local p fd
+	for p in "$PROC_DIR"/[0-9]*; do
+		[ -d "$p" ] || continue
+		fd="$(readlink "$p/fd/0" 2>/dev/null)" || continue
+		[ "$fd" = "$DEV_DIR/$SERIAL_DEV" ] && return 0
+	done
+	return 1
+}
+
+console_start() {
+	[ -x "$LOGIN_BIN" ] || { log "консоль $SERIAL_DEV: нет $LOGIN_BIN"; return 1; }
+	( "$LOGIN_BIN" < "$DEV_DIR/$SERIAL_DEV" > "$DEV_DIR/$SERIAL_DEV" 2>&1 ) &
+	return 0
+}
+
+# --- надзор (карта S14) -----------------------------------------------------
+# Состояние живёт в глобальных переменных SV_*, потому что тик вызывается
+# из цикла. Начальные значения — «usb0 ещё не видели, reload не нужен».
+SV_SEEN=0		# usb0 видели хотя бы раз (после старта сервиса)
+SV_PRESENT=0		# usb0 есть сейчас
+SV_RELOAD_DONE=1	# reload сервисов за текущий эпизод сделан
+SV_CARRIER_SINCE=0	# с какого времени carrier=0 (0 — carrier есть)
+SV_LAST_REBIND=0	# время последнего пере-bind/привязки UDC
+SV_REBIND_WAIT="$REBIND_COOLDOWN"
+SV_LAST_CONSOLE=0	# время последнего перезапуска login
+SV_LAST_CREATE=0	# время последней пересборки гаджета
+SV_BRIDGE_WARNED=0
+
+# Первичное ожидание при загрузке (≤BOOT_WAIT с): сеть стартует на S20network,
+# гаджет — на S19. Ожидание осталось прежним (карта S14, п.3) — но теперь по
+# его истечении надзор НЕ завершается, а продолжает работать.
+supervise_boot_wait() {
+	local i=0
+	while [ "$i" -lt "$BOOT_WAIT" ]; do
+		netdev_present && bridge_present && return 0
+		i=$((i + 1))
+		sleep 1
+	done
+	if ! netdev_present; then
+		log "$NETDEV не появился за ${BOOT_WAIT} с — гаджет не поднялся, надзор продолжается"
+	fi
+	if ! bridge_present; then
+		log "$BRIDGE не появился за ${BOOT_WAIT} с — мост управления не создан, надзор продолжается"
+	fi
+	return 0
+}
+
+# Один проход надзора. Ничего не спит (кроме пере-bind) — пауза в цикле.
+supervise_tick() {
+	local udc bound state
+
+	udc="$(udc_name)"
+
+	# 1. Гаджет собран? Каталог configfs мог исчезнуть (stop, перезагрузка
+	#    модулей). Пересобираем, но не чаще GADGET_RETRY секунд: без UDC
+	#    попытки бессмысленны и не должны забивать журнал.
+	if [ ! -d "$GADGET_DIR" ]; then
+		if [ -n "$udc" ] && due "$SV_LAST_CREATE" "$GADGET_RETRY"; then
+			SV_LAST_CREATE="$(now)"
+			if create_gadget "$ETH_FUNC"; then
+				log "гаджет пересобран (configfs потерял $GADGET_NAME)"
+			else
+				log "пересборка гаджета не удалась — повтор через ${GADGET_RETRY} с"
+			fi
+		fi
+		return 0
+	fi
+
+	# 2. UDC привязан? Пусто — гаджет собран, но контроллер его не видит.
+	bound="$(gadget_bound)"
+	if [ -z "$bound" ] && [ -n "$udc" ]; then
+		if due "$SV_LAST_REBIND" "$SV_REBIND_WAIT"; then
+			SV_LAST_REBIND="$(now)"
+			if echo "$udc" > "$GADGET_DIR/UDC" 2>/dev/null; then
+				log "UDC $udc привязан заново (гаджет не был привязан)"
+			else
+				log "не удалось привязать UDC $udc"
+				SV_REBIND_WAIT=$((SV_REBIND_WAIT * 2))
+				[ "$SV_REBIND_WAIT" -gt "$REBIND_MAX" ] &&
+					SV_REBIND_WAIT="$REBIND_MAX"
+			fi
+		fi
+		return 0
+	fi
+
+	# 3. usb0 нет — хост перезагрузился / шина пере-энумерировалась.
+	if ! netdev_present; then
+		if [ "$SV_PRESENT" = "1" ]; then
+			SV_PRESENT=0
+			SV_RELOAD_DONE=0
+			SV_CARRIER_SINCE=0
+			log "$NETDEV исчез — жду пере-энумерации (хост перезагрузился?)"
+		fi
+		return 0
+	fi
+
+	# 4. usb0 вернулся — это событие: порт в мост + один reload на появление
+	#    (SV_RELOAD_DONE снимается ниже, когда порт уже в мосте).
+	if [ "$SV_PRESENT" = "0" ]; then
+		SV_PRESENT=1
+		SV_RELOAD_DONE=0
+		SV_CARRIER_SINCE=0
+		if [ "$SV_SEEN" = "0" ]; then
+			SV_SEEN=1
+			log "$NETDEV появился — добавляю в $BRIDGE"
+		else
+			log "$NETDEV вернулся после пере-энумерации — возвращаю в $BRIDGE"
+		fi
+	fi
+
+	# 5. Порт в мосте? Проверяем master — не гоняем ip/brctl впустую.
+	if [ "$(netdev_master)" != "$BRIDGE" ]; then
+		if bridge_present; then
+			if ip link set "$NETDEV" master "$BRIDGE" 2>/dev/null ||
+			   brctl addif "$BRIDGE" "$NETDEV" 2>/dev/null; then
+				SV_BRIDGE_WARNED=0
+				log "$NETDEV добавлен в $BRIDGE"
+			elif [ "$SV_BRIDGE_WARNED" = "0" ]; then
+				SV_BRIDGE_WARNED=1
+				log "$NETDEV не удалось добавить в $BRIDGE"
+			fi
+		elif [ "$SV_BRIDGE_WARNED" = "0" ]; then
+			SV_BRIDGE_WARNED=1
+			log "$BRIDGE нет — $NETDEV ждёт мост управления"
+		fi
+	fi
+
+	# 6. Линк поднят? Без up порт моста не передаёт кадры.
+	if ! netdev_up; then
+		if ip link set "$NETDEV" up 2>/dev/null; then
+			log "$NETDEV поднят (link up)"
+		fi
+	fi
+
+	# 7. carrier: есть — сервисы перечитывают конфигурацию (ровно один раз
+	#    на появление порта); нет — лечим пере-bind UDC.
+	if netdev_carrier; then
+		SV_CARRIER_SINCE=0
+		SV_REBIND_WAIT="$REBIND_COOLDOWN"
+		if [ "$SV_RELOAD_DONE" = "0" ]; then
+			services_reload
+			SV_RELOAD_DONE=1
+			log "сервисы управления перечитали конфигурацию (dropbear/uhttpd)"
+		fi
+	else
+		[ "$SV_CARRIER_SINCE" = "0" ] && SV_CARRIER_SINCE="$(now)"
+		# «not attached» — на линии нет хоста (питание от зарядки): пере-bind
+		# ничего не лечит и только дёргает шину.
+		state="$(udc_state "$udc")"
+		if [ "$state" != "not attached" ] &&
+		   [ $(( $(now) - SV_CARRIER_SINCE )) -ge "$CARRIER_GRACE" ] &&
+		   due "$SV_LAST_REBIND" "$SV_REBIND_WAIT"; then
+			SV_LAST_REBIND="$(now)"
+			rebind_udc "$udc"
+			return 0
+		fi
+	fi
+
+	# 8. Консоль ttyGS0: процесс (login из /etc/inittab) должен держать
+	#    устройство ввода. Пропал — поднимаем login заново, но не чаще
+	#    CONSOLE_COOLDOWN секунд (иначе при поломке login — шторм).
+	if [ "$USB_SERIAL" = "1" ] && [ -e "$DEV_DIR/$SERIAL_DEV" ]; then
+		if ! console_holder && due "$SV_LAST_CONSOLE" "$CONSOLE_COOLDOWN"; then
+			SV_LAST_CONSOLE="$(now)"
+			log "консоль $SERIAL_DEV без процесса — поднимаю login заново"
+			console_start
+		fi
+	fi
+	return 0
+}
+
+supervise() {
+	load_settings
+	ETH_FUNC="$(eth_function)"
+	gadget_macs
+	supervise_boot_wait
+	while :; do
+		supervise_tick
+		sleep "$INTERVAL"
+	done
+}
+
+# --- управление надзором ----------------------------------------------------
+supervisor_pid() { cat "$PIDFILE" 2>/dev/null; }
+
+supervisor_alive() {
+	local pid
+	pid="$(supervisor_pid)"
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+supervisor_stop() {
+	local pid cmd
+	pid="$(supervisor_pid)"
+	[ -n "$pid" ] || return 0
+	rm -f "$PIDFILE"
+	# Не убиваем чужой процесс: pid из pidfile должен быть нашим надзором —
+	# у него в cmdline метка usbgadget-supervise (см. supervisor_start).
+	# Не совпало — pidfile просто снимаем (fail-safe: лучше осиротевший
+	# цикл, чем убитый посторонний процесс).
+	cmd=""
+	[ -r "/proc/$pid/cmdline" ] &&
+		cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)"
+	case "$cmd" in
+	*usbgadget*)
+		kill "$pid" 2>/dev/null
+		log "надзор остановлен (pid $pid)" ;;
+	'')	;;	# процесса уже нет
+	*)	log "pid $pid не похож на надзор — не трогаю, pidfile снят" ;;
+	esac
+	return 0
+}
+
+supervisor_start() {
+	supervisor_stop
+	mkdir -p "$RUN_DIR" 2>/dev/null
+	# Надзор — отдельный процесс, а не subshell init.d: у него свой cmdline
+	# с меткой usbgadget-supervise, по ней supervisor_stop отличает свой цикл
+	# от постороннего процесса, которому мог достаться тот же pid.
+	# Путь к скрипту: rc.common кладёт его в $initscript, тест — в PB_INITS.
+	"$SH_BIN" -c '. "$1"; supervise' usbgadget-supervise "$INITS_PATH" &
+	echo $! > "$PIDFILE"
+	return 0
+}
+
+# --- rc.common --------------------------------------------------------------
+start() {
+	local eth
+	load_settings
+	eth="$(eth_function)"
+	gadget_macs
+
+	if ! create_gadget "$eth"; then
+		log "гаджет не собран (режим $eth) — надзор повторит сборку"
+	fi
+
+	# Надзор в фоне: start() обязан вернуться быстро (boot не ждёт S20network),
+	# а цикл живёт до stop/restart (карта S14). На ошибку сборки выше start()
+	# отвечает кодом 1 — но цикл уже запущен и попробует собрать гаджет снова.
+	supervisor_start
+	if [ -n "$(gadget_bound)" ]; then
+		return 0
+	fi
+	# Надзор уже работает и повторит попытку, но команда start честно
+	# сообщает об отказе (rc.common напечатает failed; причина — в logread).
+	return 1
+}
+
+stop() {
+	# цикл убиваем ДО удаления гаджета: иначе он вернёт usb0 в мост
+	supervisor_stop
+	destroy_gadget
+	log "гаджет удалён"
+	return 0
+}
+
+reload() {
+	stop
+	start
+}
+
+status() {
+	load_settings
+	echo "usb_mode:     ${USB_MODE:-rndis} (функция: $(eth_function))"
+	echo "usb_serial:   ${USB_SERIAL:-1}"
+	echo "UDC:          $(udc_name)"
+	echo "привязан к:   $(gadget_bound)"
+	echo "netdev ${NETDEV}: $(cat "$SYS_NET/$NETDEV/address" 2>/dev/null || echo нет)"
+	echo "мост ${BRIDGE}:  $(ls "$SYS_NET/$BRIDGE/brif" 2>/dev/null | tr '\n' ' ')"
+	if supervisor_alive; then
+		echo "надзор:       pid $(supervisor_pid), цикл ${INTERVAL} с"
+	else
+		echo "надзор:       не запущен (start)"
+	fi
+}

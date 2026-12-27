@@ -1,0 +1,137 @@
+# Seed-конфигурация OpenWrt 25.12.5 для сборки образа R2S PPPoE Bridge.
+#
+# Этот файл — источник истины для .config: build/build.sh всегда копирует его
+# в дерево исходников ($BUILD_ROOT/openwrt/.config) и запускает `make defconfig`.
+# Руками .config не правим — правки теряются при следующей сборке.
+#
+# Таргет: rockchip / armv8, устройство friendlyarm_nanopi-r2s (RK3328, 1 GB).
+
+# --- Таргет и образ ---------------------------------------------------------
+CONFIG_TARGET_rockchip=y
+CONFIG_TARGET_rockchip_armv8=y
+CONFIG_TARGET_rockchip_armv8_DEVICE_friendlyarm_nanopi-r2s=y
+CONFIG_TARGET_PROFILE="DEVICE_friendlyarm_nanopi-r2s"
+CONFIG_TARGET_ROOTFS_SQUASHFS=y
+# CONFIG_TARGET_ROOTFS_EXT4FS is not set
+CONFIG_TARGET_IMAGES_GZIP=y
+CONFIG_TARGET_KERNEL_PARTSIZE=16
+CONFIG_TARGET_ROOTFS_PARTSIZE=128
+
+# --- USB gadget: управляющий USB-Ethernet + последовательная консоль --------
+# kmod-usb-gadget (udc-core) и kmod-usb-lib-composite (configfs) подтягиваются
+# как зависимости, выписаны явно для читаемости.
+CONFIG_PACKAGE_kmod-usb-gadget=y
+CONFIG_PACKAGE_kmod-usb-lib-composite=y
+# Ethernet-функции: u_ether + usb_f_rndis + usb_f_ecm (+ usb_f_ecm_subset)
+CONFIG_PACKAGE_kmod-usb-gadget-eth=y
+# NCM (usb_f_ncm) — третий класс эмуляции (usb_mode='ncm')
+CONFIG_PACKAGE_kmod-usb-gadget-ncm=y
+# ACM-консоль (usb_f_acm, /dev/ttyGS0) — первый доступ к устройству
+CONFIG_PACKAGE_kmod-usb-gadget-serial=y
+# DWC2 (RK3328 OTG @ ff580000) в режиме device; roles — для role switch
+CONFIG_PACKAGE_kmod-usb-dwc2=y
+CONFIG_PACKAGE_kmod-usb-roles=y
+
+# --- Управление: LuCI (uhttpd) ----------------------------------------------
+# uhttpd выписан явно: в цепочке зависимостей LuCI (luci-light → luci-mod-*)
+# веб-сервера нет, без него LuCI остаётся без listener'а.
+CONFIG_PACKAGE_uhttpd=y
+CONFIG_PACKAGE_luci=y
+CONFIG_PACKAGE_luci-ssl=y
+# Плагин устройства (карта S3): сессии/привязки/статус/управление. Пакет
+# локальный — build/build.sh копирует его в package/ дерева исходников.
+CONFIG_PACKAGE_luci-app-pppoe-bridge=y
+CONFIG_PACKAGE_ip-full=y
+
+# --- Языки LuCI в образе (карта S7): EN (исходный) + RU + ZH ---------------
+# Язык включается штатным переключателем конфигурации LuCI, а не прямыми
+# символами пакетов: пакеты переводов luci-i18n-* объявлены с HIDDEN:=1 (своего
+# prompt'а у них нет), поэтому `make defconfig` их прямые символы игнорирует —
+# выбор идёт через CONFIG_LUCI_LANG_<язык> (luci.mk: DEFAULT:=LUCI_LANG_<язык> ||
+# (ALL && m)). Проверено 16.10.2026: при включённых языках defconfig ставит в
+# .config (=y) ровно четыре пакета перевода — luci-i18n-pppoe-bridge-ru,
+# luci-i18n-pppoe-bridge-zh-cn, luci-i18n-base-ru, luci-i18n-base-zh-cn;
+# ровно их наличие после defconfig сверяет build/build.sh, а в собранном образе —
+# build/verify_image.sh (шаги 2б, 5) и tests/validate_image.sh (шаги 2б, 6).
+# Локализован и базовый интерфейс LuCI (пакеты luci-i18n-base-*: base.<язык>.lmo
+# плюс регистрация языка в /etc/config/luci через uci-defaults) — без них выбор
+# RU/ZH перевёл бы вкладки плагина, но не сам LuCI.
+# Язык zh_Hans: в имени пакета — алиас zh-cn (LUCI_LC_ALIAS.zh_Hans в luci.mk),
+# сам переключатель называется CONFIG_LUCI_LANG_zh_Hans.
+CONFIG_LUCI_LANG_ru=y
+CONFIG_LUCI_LANG_zh_Hans=y
+
+# --- WiFi-AP управления (карта S4) -------------------------------------------
+# USB-адаптер в порту USB-A поднимает открытую точку доступа PPPoEBridge<MAC>
+# в сегменте управления (br-mgmt). Драйверы и прошивки трёх распространённых
+# чиповых семейств (USB-идентификаторы — kmod-*, прошивки подтягиваются как
+# зависимости, у rtl8xxxu прошивки отдельными пакетами):
+#   kmod-mt7601u   — MediaTek MT7601U (+mt7601u-firmware как зависимость)
+#   kmod-rtl8xxxu  — RealTek RTL8188/8192 (CU/EU/RU) + rtl8188eu/rtl8192eu-firmware
+#   kmod-ath9k-htc — Atheros AR9271/AR7010 (+ath9k-htc-firmware как зависимость)
+# kmod-cfg80211/mac80211, iw, wifi-scripts, wireless-regdb приходят как
+# зависимости kmod-* (wifi-scripts даёт /sbin/wifi, /etc/hotplug.d/ieee80211/
+# 10-wifi-detect и поддержку network.wireless в netifd).
+CONFIG_PACKAGE_kmod-mt7601u=y
+CONFIG_PACKAGE_kmod-rtl8xxxu=y
+CONFIG_PACKAGE_rtl8188eu-firmware=y
+# RTL8188FTV (0bda:f179, «802.11n»-адаптер Александра, живая приёмка 15.10.2026)
+CONFIG_PACKAGE_rtl8188fu-firmware=y
+CONFIG_PACKAGE_rtl8192eu-firmware=y
+# RTL8188GU/8710B (0bda:1a2b, режим «CD-ROM с драйверами»): переключение
+# в WiFi-режим через usb-modeswitch; прошивки rtl8710bufw_SMIC/UMC лежат
+# прямо в files/lib/firmware/rtlwifi/ (пакета в 25.12 нет)
+CONFIG_PACKAGE_usb-modeswitch=y
+CONFIG_PACKAGE_kmod-ath9k-htc=y
+# wpad-mini: hostapd для открытой точки доступа — полный WPA-стек не нужен
+# (hostapd-common и wifi-scripts приходят зависимостями).
+CONFIG_PACKAGE_wpad-mini=y
+
+# --- Сброс на дефолт USB-флешкой (карта S4) -----------------------------------
+# Носитель с файлом FACTORY_RESET в корне: mount -o ro → firstboot -y → reboot.
+# block-mount нужен как рабочий инструмент: он даёт /sbin/block, штатное
+# авто-монтирование по /etc/config/fstab (его 10-mount отрабатывает раньше
+# нашего 99-factory-reset — учтено в factory-reset.sh: чужую точку монтирования
+# не трогаем), а его пакетные каталоги fstab-хуков живут в /etc/hotplug.d/block.
+# Каталог /etc/hotplug.d/block при этом создаёт НЕ он, а наш собственный
+# overlay-файл files/etc/hotplug.d/block/99-factory-reset: правило procd —
+# generic «isdir /etc/hotplug.d/%SUBSYSTEM%» (package/system/procd/files/
+# hotplug.json), т.е. достаточно наличия каталога с нашим скриптом. Ровно так же
+# устроен ieee80211: каталог даёт files/etc/hotplug.d/ieee80211/99-pppoe-bridge-ap,
+# а от wifi-scripts нужны /sbin/wifi и штатный 10-wifi-detect, не факт каталога.
+# kmod-usb2 (EHCI) намеренно НЕ ставим: на RK3328 EHCI-контроллера нет — порт
+# USB-A обслуживает USB3-хост (dwc3/xhci), а поддержка USB2 в ядре таргета уже
+# встроена (target/linux/rockchip/armv8/config-6.12: USB_EHCI_HCD=y, USB_XHCI_HCD=y,
+# USB_DWC3_HOST=y); модуль EHCI был бы мёртвым грузом.
+CONFIG_PACKAGE_kmod-usb-storage=y
+CONFIG_PACKAGE_kmod-fs-vfat=y
+CONFIG_PACKAGE_block-mount=y
+
+# --- Релей PPPoE LAN↔WAN (карта S6) -----------------------------------------
+# pppoe-relay из пакета rp-pppoe (relay agent RFC 2516): клиенты за LAN-портом
+# поднимают свои PPPoE-сессии через порт провайдера. Движок (секция config
+# relay в /etc/config/pppoe-bridge) генерирует ему /etc/config/pppoe, а сам
+# демон запускает procd-скрипт пакета (/etc/init.d/pppoe-relay, START=50 —
+# после network, устройства уже существуют).
+# rp-pppoe-common — общая часть пакета: она ставит /etc/config/pppoe.
+CONFIG_PACKAGE_rp-pppoe-common=y
+CONFIG_PACKAGE_rp-pppoe-relay=y
+# Отдельный kmod для ACL релея (таблица bridge-семейства nftables) НЕ нужен:
+# поддержка bridge-семейства компилируется в nf_tables.ko (net/netfilter/
+# nft_chain_filter.o, CONFIG_NF_TABLES_BRIDGE), а nf_tables.ko в образе есть —
+# его даёт kmod-nft-core (зависимость firewall4). Проверка образа — в
+# build/verify_image.sh (шаг 4), поведение — tests/relay-netns-test.sh.
+
+# --- MAC клиента на WAN (macvlan-spoof, карта S10) --------------------------
+# macvlan нужен движку: для сессии с client_mac_mode=1 он раскладывает в
+# /etc/config/network секцию config device type macvlan (pvmacN), а создаёт
+# устройство сам netifd — из userspace-утилит ничего не требуется. Ядро
+# таргета macvlan не содержит (CONFIG_MACVLAN не задан), поэтому модуль едет
+# пакетом kmod-macvlan (macvlan.ko). Проверки: build/build.sh (символ в
+# .config), build/verify_image.sh (macvlan.ko в rootfs + manifest), живое
+# ядро — tests/spoof-netns-test.sh.
+CONFIG_PACKAGE_kmod-macvlan=y
+
+# --- Прочее -----------------------------------------------------------------
+CONFIG_PACKAGE_ppp=y
+CONFIG_PACKAGE_ppp-mod-pppoe=y

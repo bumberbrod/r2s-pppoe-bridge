@@ -1,0 +1,66 @@
+{
+	"admin/services/pppoe-bridge": {
+		"title": "PPPoE Bridge",
+		"order": 55,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-pppoe-bridge" ]
+		}
+	},
+
+	"admin/services/pppoe-bridge/sessions": {
+		"title": "PPPoE sessions",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "pppoe-bridge/sessions"
+		}
+	},
+
+	"admin/services/pppoe-bridge/bindings": {
+		"title": "Bindings",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "pppoe-bridge/bindings"
+		}
+	},
+
+	"admin/services/pppoe-bridge/passthrough": {
+		"title": "PPPoE pass-through",
+		"order": 25,
+		"action": {
+			"type": "view",
+			"path": "pppoe-bridge/passthrough"
+		}
+	},
+
+	"admin/services/pppoe-bridge/status": {
+		"title": "Status",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "pppoe-bridge/status"
+		}
+	},
+
+	"admin/services/pppoe-bridge/diagnostics": {
+		"title": "Diagnostics",
+		"order": 35,
+		"action": {
+			"type": "view",
+			"path": "pppoe-bridge/diagnostics"
+		}
+	},
+
+	"admin/services/pppoe-bridge/management": {
+		"title": "Management",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "pppoe-bridge/management"
+		}
+	}
+}

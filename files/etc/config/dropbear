@@ -1,0 +1,15 @@
+# /etc/config/dropbear — SSH-сервер R2S PPPoE Bridge (карта S1).
+#
+# SSH доступен ТОЛЬКО на mgmt-интерфейсе (br-mgmt: USB-Ethernet + WiFi-AP).
+# Опция Interface принимает имя сети UCI: init-скрипт dropbear разворачивает её
+# в адреса интерфейса (10.67.0.1) и перезапускается по триггеру interface.mgmt.
+# Пароль root по умолчанию не задан (штатное поведение OpenWrt): зайти в
+# первый раз можно консолью на USB-ACM (/dev/ttyGS0), затем `passwd` — см.
+# docs/build.md.
+
+config dropbear
+	option PasswordAuth 'on'
+	option RootPasswordAuth 'on'
+	option Port '22'
+	option Interface 'mgmt'
+	option GatewayPorts '0'
